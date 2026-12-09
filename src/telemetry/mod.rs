@@ -3,8 +3,8 @@
 
 use crate::types::AllocationId;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -37,6 +37,15 @@ pub struct Metrics {
     pub active_allocations: AtomicUsize,
     pub total_relayed_bytes: AtomicU64,
     pub dropped_packets: AtomicU64,
+    pub received_packets: AtomicU64,
+    pub received_bytes: AtomicU64,
+    pub sent_packets: AtomicU64,
+    pub sent_bytes: AtomicU64,
+    pub channel_data_packets: AtomicU64,
+    pub queue_full_drops: AtomicU64,
+    pub control_pool_drops: AtomicU64,
+    pub permission_drops: AtomicU64,
+    pub oversize_drops: AtomicU64,
     pub dropped_events: AtomicU64,
     pub allocations_total: AtomicU64,
     pub auth_failures: AtomicU64,
@@ -48,7 +57,9 @@ impl Metrics {
     pub fn render_prometheus(&self) -> String {
         let mut out = String::new();
         let mut metric = |name: &str, kind: &str, help: &str, value: u64| {
-            out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"));
+            out.push_str(&format!(
+                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
+            ));
         };
         metric(
             "relay_active_allocations",
@@ -73,6 +84,60 @@ impl Metrics {
             "counter",
             "Packets dropped (no permission, full queue, send errors, oversize).",
             self.dropped_packets.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_received_packets_total",
+            "counter",
+            "UDP datagrams received by the relay socket.",
+            self.received_packets.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_received_bytes_total",
+            "counter",
+            "UDP payload bytes received.",
+            self.received_bytes.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_sent_packets_total",
+            "counter",
+            "UDP datagrams successfully sent.",
+            self.sent_packets.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_sent_bytes_total",
+            "counter",
+            "UDP payload bytes successfully sent.",
+            self.sent_bytes.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_channel_data_packets_total",
+            "counter",
+            "ChannelData datagrams dispatched to allocation actors.",
+            self.channel_data_packets.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_queue_full_drops_total",
+            "counter",
+            "Packets dropped because an allocation queue was full.",
+            self.queue_full_drops.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_control_pool_drops_total",
+            "counter",
+            "Control requests dropped because the control pool was full.",
+            self.control_pool_drops.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_permission_drops_total",
+            "counter",
+            "Packets dropped because the peer permission was missing.",
+            self.permission_drops.load(Ordering::Relaxed),
+        );
+        metric(
+            "relay_oversize_drops_total",
+            "counter",
+            "UDP datagrams dropped because they exceeded MAX_DATAGRAM.",
+            self.oversize_drops.load(Ordering::Relaxed),
         );
         metric(
             "relay_dropped_events_total",
@@ -112,13 +177,26 @@ impl Telemetry {
         let task = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 match ev {
-                    TelemetryEvent::AllocationOpened { allocation_id, client_addr, relayed_addr, username } => {
+                    TelemetryEvent::AllocationOpened {
+                        allocation_id,
+                        client_addr,
+                        relayed_addr,
+                        username,
+                    } => {
                         info!(id = allocation_id.0, %client_addr, %relayed_addr, %username, "allocation opened");
                     }
-                    TelemetryEvent::AllocationClosed { allocation_id, username, bytes_relayed } => {
+                    TelemetryEvent::AllocationClosed {
+                        allocation_id,
+                        username,
+                        bytes_relayed,
+                    } => {
                         info!(id = allocation_id.0, %username, bytes_relayed, "allocation closed");
                     }
-                    TelemetryEvent::PolicyBlocked { client_addr, target_ip, reason } => {
+                    TelemetryEvent::PolicyBlocked {
+                        client_addr,
+                        target_ip,
+                        reason,
+                    } => {
                         warn!(%client_addr, %target_ip, reason, "policy blocked");
                     }
                 }
@@ -155,11 +233,20 @@ mod tests {
         m.active_allocations.store(3, Ordering::Relaxed);
         m.total_relayed_bytes.store(1234, Ordering::Relaxed);
         let text = m.render_prometheus();
-        assert!(text.contains("# TYPE relay_active_allocations gauge\nrelay_active_allocations 3\n"));
+        assert!(
+            text.contains("# TYPE relay_active_allocations gauge\nrelay_active_allocations 3\n")
+        );
         assert!(text.contains("relay_relayed_bytes_total 1234\n"));
         for name in [
             "relay_allocations_total",
             "relay_dropped_packets_total",
+            "relay_received_packets_total",
+            "relay_sent_packets_total",
+            "relay_channel_data_packets_total",
+            "relay_queue_full_drops_total",
+            "relay_control_pool_drops_total",
+            "relay_permission_drops_total",
+            "relay_oversize_drops_total",
             "relay_dropped_events_total",
             "relay_auth_failures_total",
             "relay_policy_blocked_total",

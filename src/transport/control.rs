@@ -5,35 +5,44 @@
 use crate::auth::hmac_auth::{Authenticated, HmacAuth};
 use crate::auth::policy::PeerPolicy;
 use crate::config::Config;
-use crate::protocol::stun::{self, decode_xor_address, encode_xor_address, Attribute, Class, StunMessage};
+use crate::protocol::stun::{
+    self, Attribute, Class, StunMessage, decode_xor_address, encode_xor_address,
+};
 use crate::protocol::turn::{self, attr, method};
 use crate::registry::RegistryHandle;
 use crate::telemetry::{Metrics, Telemetry, TelemetryEvent};
 use crate::types::{AllocationCmd, TurnError};
 use bytes::Bytes;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use tracing::debug;
 
 pub struct ControlCtx {
     pub socket: Arc<UdpSocket>,
     pub registry: RegistryHandle,
     pub telemetry: Telemetry,
+    pub control_slots: Arc<Semaphore>,
     pub auth: HmacAuth,
     pub default_lifetime_secs: u32,
     pub peer_policy: PeerPolicy,
 }
 
 impl ControlCtx {
-    pub fn new(cfg: &Config, socket: Arc<UdpSocket>, registry: RegistryHandle, telemetry: Telemetry) -> Self {
+    pub fn new(
+        cfg: &Config,
+        socket: Arc<UdpSocket>,
+        registry: RegistryHandle,
+        telemetry: Telemetry,
+    ) -> Self {
         ControlCtx {
             socket,
             registry,
             telemetry,
+            control_slots: Arc::new(Semaphore::new(cfg.control_pool)),
             auth: HmacAuth::new(&cfg.auth_secret, &cfg.realm)
                 .with_algos(cfg.auth_algos.clone())
                 .with_grace_secs(cfg.credential_grace_secs),
@@ -49,7 +58,10 @@ impl ControlCtx {
     /// SSRF protection (spec §5.1): built-in deny rules plus the configured allow/deny ranges.
     fn check_peer(&self, client_addr: SocketAddr, ip: IpAddr) -> Result<(), TurnError> {
         if let Some(reason) = self.peer_policy.check(ip) {
-            self.telemetry.metrics().policy_blocked.fetch_add(1, Ordering::Relaxed);
+            self.telemetry
+                .metrics()
+                .policy_blocked
+                .fetch_add(1, Ordering::Relaxed);
             self.telemetry.emit(TelemetryEvent::PolicyBlocked {
                 client_addr,
                 target_ip: ip,
@@ -89,8 +101,16 @@ pub async fn handle_request(ctx: Arc<ControlCtx>, msg: StunMessage, raw: Bytes, 
         Ok(a) => a,
         Err(e) => {
             debug!(%src, method = msg.method, error = %e, "authentication failed");
-            ctx.telemetry.metrics().auth_failures.fetch_add(1, Ordering::Relaxed);
-            let bytes = turn::error_response_with(msg.method, msg.transaction_id, e, ctx.auth.challenge(now));
+            ctx.telemetry
+                .metrics()
+                .auth_failures
+                .fetch_add(1, Ordering::Relaxed);
+            let bytes = turn::error_response_with(
+                msg.method,
+                msg.transaction_id,
+                e,
+                ctx.auth.challenge(now),
+            );
             let _ = ctx.socket.send_to(&bytes, src).await;
             return;
         }
@@ -120,14 +140,24 @@ pub async fn handle_request(ctx: Arc<ControlCtx>, msg: StunMessage, raw: Bytes, 
     let _ = ctx.socket.send_to(&bytes, src).await;
 }
 
-async fn allocate(ctx: &ControlCtx, msg: &StunMessage, auth: &Authenticated, src: SocketAddr) -> HandlerResult {
-    let transport = msg.attribute(attr::REQUESTED_TRANSPORT).ok_or(TurnError::BadRequest)?;
+async fn allocate(
+    ctx: &ControlCtx,
+    msg: &StunMessage,
+    auth: &Authenticated,
+    src: SocketAddr,
+) -> HandlerResult {
+    let transport = msg
+        .attribute(attr::REQUESTED_TRANSPORT)
+        .ok_or(TurnError::BadRequest)?;
     if transport.value.first() != Some(&turn::TRANSPORT_UDP) {
         return Err(TurnError::BadRequest);
     }
 
     let requested = requested_lifetime(ctx, msg)?;
-    let info = ctx.registry.allocate(src, auth.user_id.clone(), requested).await?;
+    let info = ctx
+        .registry
+        .allocate(src, auth.user_id.clone(), requested)
+        .await?;
 
     Ok(vec![
         Attribute {
@@ -146,7 +176,10 @@ async fn allocate(ctx: &ControlCtx, msg: &StunMessage, auth: &Authenticated, src
 }
 
 async fn refresh(ctx: &ControlCtx, msg: &StunMessage, src: SocketAddr) -> HandlerResult {
-    let handle = ctx.registry.lookup(src).ok_or(TurnError::AllocationMismatch)?;
+    let handle = ctx
+        .registry
+        .lookup(src)
+        .ok_or(TurnError::AllocationMismatch)?;
     let requested = requested_lifetime(ctx, msg)?;
 
     let (reply, rx) = oneshot::channel();
@@ -167,7 +200,10 @@ async fn refresh(ctx: &ControlCtx, msg: &StunMessage, src: SocketAddr) -> Handle
 }
 
 async fn create_permission(ctx: &ControlCtx, msg: &StunMessage, src: SocketAddr) -> HandlerResult {
-    let handle = ctx.registry.lookup(src).ok_or(TurnError::AllocationMismatch)?;
+    let handle = ctx
+        .registry
+        .lookup(src)
+        .ok_or(TurnError::AllocationMismatch)?;
 
     let peers: Vec<IpAddr> = msg
         .attributes
@@ -200,13 +236,21 @@ async fn create_permission(ctx: &ControlCtx, msg: &StunMessage, src: SocketAddr)
 }
 
 async fn channel_bind(ctx: &ControlCtx, msg: &StunMessage, src: SocketAddr) -> HandlerResult {
-    let handle = ctx.registry.lookup(src).ok_or(TurnError::AllocationMismatch)?;
+    let handle = ctx
+        .registry
+        .lookup(src)
+        .ok_or(TurnError::AllocationMismatch)?;
 
-    let channel = msg.attribute(attr::CHANNEL_NUMBER).ok_or(TurnError::BadRequest)?;
+    let channel = msg
+        .attribute(attr::CHANNEL_NUMBER)
+        .ok_or(TurnError::BadRequest)?;
     let channel = turn::decode_channel_number(&channel.value).map_err(|_| TurnError::BadRequest)?;
 
-    let peer = msg.attribute(attr::XOR_PEER_ADDRESS).ok_or(TurnError::BadRequest)?;
-    let peer_addr = decode_xor_address(&peer.value, &msg.transaction_id).map_err(|_| TurnError::BadRequest)?;
+    let peer = msg
+        .attribute(attr::XOR_PEER_ADDRESS)
+        .ok_or(TurnError::BadRequest)?;
+    let peer_addr =
+        decode_xor_address(&peer.value, &msg.transaction_id).map_err(|_| TurnError::BadRequest)?;
     if peer_addr.port() == 0 {
         return Err(TurnError::BadRequest);
     }
@@ -236,11 +280,19 @@ fn requested_lifetime(ctx: &ControlCtx, msg: &StunMessage) -> Result<u32, TurnEr
 /// Send indication (client -> peer): no response, never blocks. Silent drops
 /// are the RFC-mandated behavior for invalid indications. Peer filtering is
 /// implicit: a permission can only exist for a peer that passed `check_peer`.
-pub fn handle_send_indication(registry: &RegistryHandle, metrics: &Metrics, msg: StunMessage, src: SocketAddr) {
+pub fn handle_send_indication(
+    registry: &RegistryHandle,
+    metrics: &Metrics,
+    msg: StunMessage,
+    src: SocketAddr,
+) {
     let Some(handle) = registry.lookup(src) else {
         return;
     };
-    let (Some(peer), Some(data)) = (msg.attribute(attr::XOR_PEER_ADDRESS), msg.attribute(attr::DATA)) else {
+    let (Some(peer), Some(data)) = (
+        msg.attribute(attr::XOR_PEER_ADDRESS),
+        msg.attribute(attr::DATA),
+    ) else {
         return;
     };
     let Ok(peer_addr) = decode_xor_address(&peer.value, &msg.transaction_id) else {
@@ -252,12 +304,19 @@ pub fn handle_send_indication(registry: &RegistryHandle, metrics: &Metrics, msg:
         payload: data.value.clone(), // refcount bump, no copy
     };
     if handle.tx.try_send(cmd).is_err() {
+        metrics.queue_full_drops.fetch_add(1, Ordering::Relaxed);
         metrics.dropped_packets.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// ChannelData (client -> peer): the hottest path. One lookup, one `try_send`, no copy.
-pub fn handle_channel_data(registry: &RegistryHandle, metrics: &Metrics, channel: u16, payload: Bytes, src: SocketAddr) {
+pub fn handle_channel_data(
+    registry: &RegistryHandle,
+    metrics: &Metrics,
+    channel: u16,
+    payload: Bytes,
+    src: SocketAddr,
+) {
     let Some(handle) = registry.lookup(src) else {
         return;
     };
@@ -266,6 +325,7 @@ pub fn handle_channel_data(registry: &RegistryHandle, metrics: &Metrics, channel
         .try_send(AllocationCmd::SendOnChannel { channel, payload })
         .is_err()
     {
+        metrics.queue_full_drops.fetch_add(1, Ordering::Relaxed);
         metrics.dropped_packets.fetch_add(1, Ordering::Relaxed);
     }
 }

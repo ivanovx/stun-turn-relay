@@ -1,9 +1,11 @@
-# Architecture Specification: Lightweight STUN/TURN Relay Server (Rust + Docker) for an E2EE Messenger (Wire-like)
+# stun-turn-relay
 
-**Status:** Draft v1.0  
-**Language & Runtime:** Rust (`tokio` async runtime)  
-**Deployment:** Docker (`Dockerfile` + `compose.yaml`)  
-**Concurrency Model:** Hybrid — **message passing** for state, lifecycle, and control operations; **controlled shared-memory / zero-copy patterns** (`bytes::Bytes`, `Arc`, sharded/lock-free lookup maps, atomics) for the high-frequency media relay path.
+Lightweight STUN/TURN relay (UDP) for an E2EE messenger. Rust + tokio, no coturn legacy.
+Implements STUN Binding, TURN Allocate / Refresh / CreatePermission / ChannelBind,
+Send/Data indications and ChannelData, with time-limited HMAC credentials.
+
+> Status: written to the architecture spec, phases 1-4 implemented. It has **not been compiled or
+> run by its author's tooling yet** - run `cargo test` first and fix anything the compiler reports.
 
 ---
 
@@ -142,7 +144,7 @@ stun-turn-relay/
 
 ### 3.2. Module Responsibilities
 
-* **`config`:** Parses and validates environment variables (`LISTEN_ADDR`, `EXTERNAL_IP`, `RELAY_MIN_PORT`, `RELAY_MAX_PORT`, `MAX_ALLOCATIONS`, `MAX_ALLOCATIONS_PER_USER`, `ALLOCATION_LIFETIME_SECS`, `AUTH_SECRET`, `CHANNEL_CAP`, `METRICS_ADDR`).
+* **`config`:** Parses and validates environment variables (`LISTEN_ADDR`, `EXTERNAL_IP`, `RELAY_MIN_PORT`, `RELAY_MAX_PORT`, `MAX_ALLOCATIONS`, `MAX_ALLOCATIONS_PER_USER`, `ALLOCATION_LIFETIME_SECS`, `AUTH_SECRET`, `CHANNEL_CAP`, `UDP_WORKERS`, `METRICS_ADDR`).
 * **`protocol`:** Parses and serializes STUN/TURN headers (20-byte STUN header, 4-byte `ChannelData` header in `0x4000..=0x7FFF`) and attributes (`XOR-MAPPED-ADDRESS`, `XOR-RELAYED-ADDRESS`, `LIFETIME`, `CHANNEL-NUMBER`, `DATA`, `USERNAME`, `REALM`, `NONCE`, `MESSAGE-INTEGRITY`, `ERROR-CODE`). All parsers return `Result` and never `panic` on malformed network input.
 * **`auth`:** Implements `AuthProvider` — validates short-lived credentials (e.g., `<timestamp>:<user_id>` signed with HMAC-SHA256 using `AUTH_SECRET`), enforces per-user and global allocation limits, and blocks disallowed peer IP ranges (loopback, RFC1918 private, link-local, unspecified, multicast).
 * **`transport`:** Manages the primary listening `UdpSocket`, distinguishes `ChannelData` from STUN/TURN messages, dispatches control requests to `RegistryActor`, and forwards relayed payloads using `Bytes`.
@@ -360,7 +362,9 @@ pub enum TelemetryEvent {
 | `MAX_ALLOCATIONS_PER_USER` | Max concurrent allocations per user | `16` |
 | `ALLOCATION_LIFETIME_SECS` | Default allocation lifetime in seconds | `300` |
 | `AUTH_SECRET` | Shared secret for HMAC credential verification | `<strong-random-secret>` |
-| `CHANNEL_CAP` | Bounded `mpsc` capacity for allocation command queues | `512` |
+| `CHANNEL_CAP` | Bounded `mpsc` capacity for allocation command queues | `2048` |
+| `CONTROL_POOL` | Maximum concurrent TURN control requests | `4096` |
+| `UDP_WORKERS` | Concurrent receive workers sharing the UDP socket; defaults to detected CPU count (1–64) | detected CPU count |
 | `RUST_LOG` | Log filter (`tracing` / `env_logger`) | `info` |
 
 ### 6.2. Container Networking & Graceful Shutdown

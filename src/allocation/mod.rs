@@ -3,7 +3,7 @@
 //! lifetime, counters), so no mutexes are needed.
 
 use crate::config::MAX_LIFETIME_SECS;
-use crate::protocol::stun::{encode_xor_address, Attribute, Class, StunMessage};
+use crate::protocol::stun::{Attribute, Class, StunMessage, encode_xor_address};
 use crate::protocol::turn::{attr, encode_channel_data, method};
 use crate::telemetry::Metrics;
 use crate::transport::udp::MAX_DATAGRAM;
@@ -11,12 +11,12 @@ use crate::types::{AllocationCmd, AllocationId, RegistryEvent, TurnError};
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tokio::time::{sleep_until, Instant};
+use tokio::time::{Instant, sleep_until};
 use tracing::debug;
 
 /// Permission lifetime (RFC 5766 §8).
@@ -138,7 +138,10 @@ impl Actor {
     /// Returns `false` when the actor should stop.
     async fn on_cmd(&mut self, cmd: AllocationCmd) -> bool {
         match cmd {
-            AllocationCmd::Refresh { lifetime_secs, reply } => {
+            AllocationCmd::Refresh {
+                lifetime_secs,
+                reply,
+            } => {
                 if lifetime_secs == 0 {
                     // RFC 5766 §7.2: lifetime 0 deletes the allocation.
                     let _ = reply.send(0);
@@ -195,24 +198,26 @@ impl Actor {
         // Drop expired bindings first so their channel numbers / peers become free.
         self.channels.retain(|_, (_, exp)| *exp > now);
         let channels = &self.channels;
-        self.peer_channels.retain(|_, ch| channels.contains_key(&*ch));
+        self.peer_channels
+            .retain(|_, ch| channels.contains_key(&*ch));
 
-        if let Some((bound_peer, _)) = self.channels.get(&channel) {
-            if *bound_peer != peer {
-                return Err(TurnError::BadRequest);
-            }
+        if let Some((bound_peer, _)) = self.channels.get(&channel)
+            && *bound_peer != peer
+        {
+            return Err(TurnError::BadRequest);
         }
-        if let Some(bound_channel) = self.peer_channels.get(&peer) {
-            if *bound_channel != channel {
-                return Err(TurnError::BadRequest);
-            }
+        if let Some(bound_channel) = self.peer_channels.get(&peer)
+            && *bound_channel != channel
+        {
+            return Err(TurnError::BadRequest);
         }
         if !self.channels.contains_key(&channel) && self.channels.len() >= MAX_CHANNELS {
             return Err(TurnError::QuotaExceeded);
         }
 
         self.add_permission(peer.ip())?;
-        self.channels.insert(channel, (peer, now + CHANNEL_LIFETIME));
+        self.channels
+            .insert(channel, (peer, now + CHANNEL_LIFETIME));
         self.peer_channels.insert(peer, channel);
         Ok(())
     }
@@ -231,7 +236,9 @@ impl Actor {
     }
 
     fn permitted(&self, ip: IpAddr) -> bool {
-        self.permissions.get(&ip).is_some_and(|exp| *exp > Instant::now())
+        self.permissions
+            .get(&ip)
+            .is_some_and(|exp| *exp > Instant::now())
     }
 
     fn drop_packet(&self) {
@@ -240,13 +247,22 @@ impl Actor {
 
     fn account(&mut self, n: usize) {
         self.bytes_relayed += n as u64;
-        self.metrics.total_relayed_bytes.fetch_add(n as u64, Ordering::Relaxed);
+        self.metrics
+            .total_relayed_bytes
+            .fetch_add(n as u64, Ordering::Relaxed);
+        self.metrics.sent_packets.fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .sent_bytes
+            .fetch_add(n as u64, Ordering::Relaxed);
     }
 
     /// client -> peer (Send indication or ChannelData). `payload` is a zero-copy
     /// slice of the original datagram.
     async fn send_to_peer(&mut self, peer_addr: SocketAddr, payload: Bytes) {
         if !self.permitted(peer_addr.ip()) {
+            self.metrics
+                .permission_drops
+                .fetch_add(1, Ordering::Relaxed);
             self.drop_packet();
             return;
         }
@@ -263,6 +279,9 @@ impl Actor {
     /// otherwise a Data indication.
     async fn on_peer_packet(&mut self, data: &[u8], from: SocketAddr) {
         if !self.permitted(from.ip()) {
+            self.metrics
+                .permission_drops
+                .fetch_add(1, Ordering::Relaxed);
             self.drop_packet();
             return;
         }

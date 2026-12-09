@@ -114,7 +114,7 @@ impl StunMessage {
         if cookie != MAGIC_COOKIE {
             return Err(CodecError::BadMagicCookie);
         }
-        if len % 4 != 0 || HEADER_LEN + len != data.len() {
+        if !len.is_multiple_of(4) || HEADER_LEN + len != data.len() {
             return Err(CodecError::BadLength);
         }
         let (class, method) = decode_type(msg_type);
@@ -140,7 +140,12 @@ impl StunMessage {
                 if alen != 4 || padded_end != data.len() {
                     return Err(CodecError::BadFingerprint);
                 }
-                let got = u32::from_be_bytes([data[vstart], data[vstart + 1], data[vstart + 2], data[vstart + 3]]);
+                let got = u32::from_be_bytes([
+                    data[vstart],
+                    data[vstart + 1],
+                    data[vstart + 2],
+                    data[vstart + 3],
+                ]);
                 if crc32(&data[..off]) ^ FINGERPRINT_XOR != got {
                     return Err(CodecError::BadFingerprint);
                 }
@@ -172,7 +177,11 @@ impl StunMessage {
     }
 
     fn encode_inner(&self, key: Option<&[u8]>, with_fingerprint: bool) -> Bytes {
-        let attrs_len: usize = self.attributes.iter().map(|a| 4 + ((a.value.len() + 3) & !3)).sum();
+        let attrs_len: usize = self
+            .attributes
+            .iter()
+            .map(|a| 4 + ((a.value.len() + 3) & !3))
+            .sum();
         let mi_len = if key.is_some() { 24 } else { 0 };
         let fp_len = if with_fingerprint { 8 } else { 0 };
 
@@ -298,7 +307,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= byte as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -308,7 +321,9 @@ fn crc32(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
-    const TXN: [u8; 12] = [0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae];
+    const TXN: [u8; 12] = [
+        0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae,
+    ];
 
     fn request() -> StunMessage {
         StunMessage {
@@ -328,7 +343,10 @@ mod tests {
     fn message_type_encoding() {
         assert_eq!(encode_type(Class::Request, method::BINDING), 0x0001);
         assert_eq!(encode_type(Class::SuccessResponse, method::BINDING), 0x0101);
-        assert_eq!(decode_type(0x0101), (Class::SuccessResponse, method::BINDING));
+        assert_eq!(
+            decode_type(0x0101),
+            (Class::SuccessResponse, method::BINDING)
+        );
         // Allocate (0x003) error response = 0x0113
         assert_eq!(encode_type(Class::ErrorResponse, 0x003), 0x0113);
     }
@@ -344,7 +362,9 @@ mod tests {
 
     #[test]
     fn xor_mapped_ipv6_roundtrip() {
-        let addr: SocketAddr = "[2001:db8:1234:5678:11:2233:4455:6677]:32853".parse().unwrap();
+        let addr: SocketAddr = "[2001:db8:1234:5678:11:2233:4455:6677]:32853"
+            .parse()
+            .unwrap();
         let v = encode_xor_address(addr, &TXN);
         assert_eq!(v.len(), 20);
         assert_eq!(decode_xor_address(&v, &TXN).unwrap(), addr);
@@ -373,33 +393,53 @@ mod tests {
     #[test]
     fn corrupted_fingerprint_is_rejected() {
         let addr: SocketAddr = "198.51.100.7:40000".parse().unwrap();
-        let mut raw = StunMessage::binding_success(TXN, addr).encode(true).to_vec();
+        let mut raw = StunMessage::binding_success(TXN, addr)
+            .encode(true)
+            .to_vec();
         raw[HEADER_LEN + 5] ^= 0xFF; // flip a payload byte
-        assert_eq!(StunMessage::parse(&Bytes::from(raw)), Err(CodecError::BadFingerprint));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from(raw)),
+            Err(CodecError::BadFingerprint)
+        );
     }
 
     #[test]
     fn malformed_input_never_panics() {
-        assert_eq!(StunMessage::parse(&Bytes::from_static(&[0u8; 5])), Err(CodecError::TooShort));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from_static(&[0u8; 5])),
+            Err(CodecError::TooShort)
+        );
 
         let mut raw = request().encode(false).to_vec();
         raw[4] ^= 1;
-        assert_eq!(StunMessage::parse(&Bytes::from(raw)), Err(CodecError::BadMagicCookie));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from(raw)),
+            Err(CodecError::BadMagicCookie)
+        );
 
         let mut raw = request().encode(false).to_vec();
         raw[3] = 4; // claims 4 bytes of attributes that are not there
-        assert_eq!(StunMessage::parse(&Bytes::from(raw)), Err(CodecError::BadLength));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from(raw)),
+            Err(CodecError::BadLength)
+        );
 
         // ChannelData-looking packet
         let mut raw = vec![0x40, 0x01, 0, 0];
         raw.extend_from_slice(&[0u8; 16]);
-        assert_eq!(StunMessage::parse(&Bytes::from(raw)), Err(CodecError::BadHeader));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from(raw)),
+            Err(CodecError::BadHeader)
+        );
 
         // attribute claims more bytes than available
         let mut raw = request().encode(false).to_vec();
         raw[3] = 4;
         raw.extend_from_slice(&[0x00, 0x20, 0x00, 0x40]);
-        assert_eq!(StunMessage::parse(&Bytes::from(raw)), Err(CodecError::BadAttribute));
+        assert_eq!(
+            StunMessage::parse(&Bytes::from(raw)),
+            Err(CodecError::BadAttribute)
+        );
 
         assert!(decode_xor_address(&[0, 1, 2], &TXN).is_err());
     }

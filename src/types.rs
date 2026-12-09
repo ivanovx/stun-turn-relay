@@ -20,7 +20,6 @@ pub struct AllocationHandle {
 
 #[derive(Debug, Clone)]
 pub struct AllocationInfo {
-    pub id: AllocationId,
     pub relayed_addr: SocketAddr,
     pub lifetime_secs: u32,
 }

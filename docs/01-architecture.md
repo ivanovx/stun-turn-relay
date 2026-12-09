@@ -130,7 +130,7 @@ flowchart TB
     subgraph T1["task: Transport.run"]
         LOOP["recv_from цикъл"]
     end
-    subgraph T2["tasks: control заявки, до 1024 едновременно"]
+    subgraph T2["tasks: control заявки, до CONTROL_POOL едновременно"]
         H["handle_request"]
     end
     subgraph T3["task: RegistryActor"]
@@ -148,7 +148,7 @@ flowchart TB
     DM[("DashMap<br/>client_addr към AllocationHandle")]
 
     SOCK --> LOOP
-    LOOP -- "spawn + Semaphore 1024" --> H
+    LOOP -- "spawn + Semaphore CONTROL_POOL, default 4096" --> H
     LOOP -- "try_send SendToPeer / SendOnChannel" --> AA
     H -- "mpsc 256: RegistryCmd + oneshot" --> RA
     H -- "mpsc CHANNEL_CAP + oneshot" --> AA
@@ -164,7 +164,7 @@ flowchart TB
 Правила:
 
 - **Горещ път** (`ChannelData`, `Send`): един lookup в `DashMap`, един `try_send`, без копиране на payload-а (`Bytes::slice`). Ако опашката е пълна, пакетът се пуска (`dropped_packets`), а не се буферира.
-- **Контролен път** (Allocate, Refresh, ...): отделен task на заявка, ограничен със `Semaphore(1024)`.
+- **Контролен път** (Allocate, Refresh, ...): отделен task на заявка, ограничен с `Semaphore(CONTROL_POOL)`; текущата стойност по подразбиране е 4096.
 - **Peer към клиент**: `AllocationActor` праща директно през главния сокет, без междинен hop.
 - **Shutdown**: `watch<bool>` спира `Transport`, после `RegistryCmd::ShutdownAll` затваря allocation-ите.
 

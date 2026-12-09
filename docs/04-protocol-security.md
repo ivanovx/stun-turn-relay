@@ -187,10 +187,10 @@ flowchart LR
 | Параметър | Стойност | Къде |
 |-----------|----------|------|
 | Максимален UDP datagram | 2048 B | `MAX_DATAGRAM` |
-| Едновременни контролни заявки | 1024 | `Semaphore` в `Transport` |
+| Едновременни контролни заявки | `CONTROL_POOL` (4096) | `Semaphore` в `ControlCtx` |
 | Опашка към registry | 256 | `mpsc` |
 | Опашка за събития към registry | 1024 | `mpsc` |
-| Опашка на allocation | `CHANNEL_CAP` (512) | `mpsc` |
+| Опашка на allocation | `CHANNEL_CAP` (2048) | `mpsc` |
 | Опашка на telemetry | 1024 | `mpsc` |
 | Връзки към metrics endpoint | 64 | `Semaphore` |
 | Allocation-и глобално | `MAX_ALLOCATIONS` (2000), но не повече от портовете | registry |

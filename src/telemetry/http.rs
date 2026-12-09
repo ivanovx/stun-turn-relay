@@ -8,13 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use tracing::{debug, warn};
 
 const MAX_CONNECTIONS: usize = 64;
 
-pub async fn serve(listener: TcpListener, metrics: Arc<Metrics>, mut shutdown: watch::Receiver<bool>) {
+pub async fn serve(
+    listener: TcpListener,
+    metrics: Arc<Metrics>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         tokio::select! {
@@ -51,11 +55,17 @@ async fn handle(mut stream: TcpStream, metrics: Arc<Metrics>) {
     let parts: Vec<&str> = first_line.split_whitespace().collect();
 
     let (status, content_type, body) = match parts.as_slice() {
-        ["GET", path, ..] if path.split('?').next() == Some("/metrics") => {
-            ("200 OK", "text/plain; version=0.0.4; charset=utf-8", metrics.render_prometheus())
-        }
+        ["GET", path, ..] if path.split('?').next() == Some("/metrics") => (
+            "200 OK",
+            "text/plain; version=0.0.4; charset=utf-8",
+            metrics.render_prometheus(),
+        ),
         ["GET", "/healthz", ..] => ("200 OK", "text/plain; charset=utf-8", "ok\n".to_string()),
-        ["GET", ..] => ("404 Not Found", "text/plain; charset=utf-8", "not found\n".to_string()),
+        ["GET", ..] => (
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "not found\n".to_string(),
+        ),
         _ => (
             "405 Method Not Allowed",
             "text/plain; charset=utf-8",
@@ -80,7 +90,10 @@ mod tests {
         let mut s = TcpStream::connect(addr).await.unwrap();
         s.write_all(request.as_bytes()).await.unwrap();
         let mut out = Vec::new();
-        timeout(Duration::from_secs(2), s.read_to_end(&mut out)).await.unwrap().unwrap();
+        timeout(Duration::from_secs(2), s.read_to_end(&mut out))
+            .await
+            .unwrap()
+            .unwrap();
         String::from_utf8(out).unwrap()
     }
 

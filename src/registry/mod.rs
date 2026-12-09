@@ -10,13 +10,13 @@ use crate::types::*;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, timeout_at, Instant};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
 
 const CMD_CAP: usize = 256;
@@ -68,13 +68,22 @@ impl RegistryHandle {
     /// Stops every allocation and the registry itself; resolves once they are closed.
     pub async fn shutdown_all(&self) {
         let (reply, rx) = oneshot::channel();
-        if self.tx.send(RegistryCmd::ShutdownAll { reply }).await.is_ok() {
+        if self
+            .tx
+            .send(RegistryCmd::ShutdownAll { reply })
+            .await
+            .is_ok()
+        {
             let _ = rx.await;
         }
     }
 }
 
-pub fn spawn(cfg: &Config, main_socket: Arc<UdpSocket>, telemetry: Telemetry) -> (RegistryHandle, JoinHandle<()>) {
+pub fn spawn(
+    cfg: &Config,
+    main_socket: Arc<UdpSocket>,
+    telemetry: Telemetry,
+) -> (RegistryHandle, JoinHandle<()>) {
     let bind_ip = cfg.listen_addr.ip();
     let rcfg = RegistryConfig {
         bind_ip,
@@ -110,7 +119,6 @@ pub fn spawn(cfg: &Config, main_socket: Arc<UdpSocket>, telemetry: Telemetry) ->
 }
 
 struct AllocRecord {
-    client_addr: SocketAddr,
     username: String,
     port: u16,
     handle: AllocationHandle,
@@ -172,7 +180,10 @@ impl RegistryActor {
             return Err(TurnError::QuotaExceeded);
         }
 
-        let (relayed, port) = self.bind_relay_socket().await.ok_or(TurnError::InsufficientCapacity)?;
+        let (relayed, port) = self
+            .bind_relay_socket()
+            .await
+            .ok_or(TurnError::InsufficientCapacity)?;
 
         let lifetime_secs = if requested == 0 {
             self.cfg.default_lifetime_secs
@@ -207,14 +218,19 @@ impl RegistryActor {
         self.allocs.insert(
             id,
             AllocRecord {
-                client_addr,
                 username: username.clone(),
                 port,
                 handle,
             },
         );
-        self.telemetry.metrics().active_allocations.fetch_add(1, Ordering::Relaxed);
-        self.telemetry.metrics().allocations_total.fetch_add(1, Ordering::Relaxed);
+        self.telemetry
+            .metrics()
+            .active_allocations
+            .fetch_add(1, Ordering::Relaxed);
+        self.telemetry
+            .metrics()
+            .allocations_total
+            .fetch_add(1, Ordering::Relaxed);
         self.telemetry.emit(TelemetryEvent::AllocationOpened {
             allocation_id: id,
             client_addr,
@@ -223,7 +239,6 @@ impl RegistryActor {
         });
 
         Ok(AllocationInfo {
-            id,
             relayed_addr,
             lifetime_secs,
         })
@@ -242,7 +257,9 @@ impl RegistryActor {
             if self.in_use_ports.contains(&port) {
                 continue;
             }
-            if let Ok(sock) = UdpSocket::bind(SocketAddr::new(self.cfg.bind_ip, port)).await {
+            if let Ok(sock) =
+                crate::transport::socket::bind_udp(SocketAddr::new(self.cfg.bind_ip, port), false)
+            {
                 self.in_use_ports.insert(port);
                 return Some((sock, port));
             }
@@ -260,7 +277,8 @@ impl RegistryActor {
                 bytes_relayed,
             } => {
                 // Only remove the route if it still points at *this* allocation.
-                self.routes.remove_if(&client_addr, |_, h| h.id == allocation_id);
+                self.routes
+                    .remove_if(&client_addr, |_, h| h.id == allocation_id);
                 if let Some(rec) = self.allocs.remove(&allocation_id) {
                     self.in_use_ports.remove(&rec.port);
                     if let Some(n) = self.per_user.get_mut(&rec.username) {
@@ -269,7 +287,10 @@ impl RegistryActor {
                             self.per_user.remove(&rec.username);
                         }
                     }
-                    self.telemetry.metrics().active_allocations.fetch_sub(1, Ordering::Relaxed);
+                    self.telemetry
+                        .metrics()
+                        .active_allocations
+                        .fetch_sub(1, Ordering::Relaxed);
                 }
                 self.telemetry.emit(TelemetryEvent::AllocationClosed {
                     allocation_id,
@@ -284,7 +305,11 @@ impl RegistryActor {
     async fn shutdown_all(&mut self) {
         debug!(count = self.allocs.len(), "shutting down allocations");
         for rec in self.allocs.values() {
-            let _ = timeout(Duration::from_secs(1), rec.handle.tx.send(AllocationCmd::Shutdown)).await;
+            let _ = timeout(
+                Duration::from_secs(1),
+                rec.handle.tx.send(AllocationCmd::Shutdown),
+            )
+            .await;
         }
         let deadline = Instant::now() + Duration::from_secs(3);
         while !self.allocs.is_empty() {

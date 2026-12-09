@@ -80,7 +80,10 @@ pub fn parse_channel_data(data: &Bytes) -> Result<(u16, Bytes), CodecError> {
     if data.len() < CHANNEL_HEADER_LEN + len {
         return Err(CodecError::BadLength);
     }
-    Ok((channel, data.slice(CHANNEL_HEADER_LEN..CHANNEL_HEADER_LEN + len)))
+    Ok((
+        channel,
+        data.slice(CHANNEL_HEADER_LEN..CHANNEL_HEADER_LEN + len),
+    ))
 }
 
 pub fn encode_channel_data(channel: u16, payload: &[u8]) -> Bytes {
@@ -126,7 +129,12 @@ pub fn error_response(method: u16, txn: [u8; TXN_ID_LEN], err: TurnError) -> Byt
 }
 
 /// Error response with extra attributes (e.g. REALM + NONCE for 401 / 438).
-pub fn error_response_with(method: u16, txn: [u8; TXN_ID_LEN], err: TurnError, extra: Vec<Attribute>) -> Bytes {
+pub fn error_response_with(
+    method: u16,
+    txn: [u8; TXN_ID_LEN],
+    err: TurnError,
+    extra: Vec<Attribute>,
+) -> Bytes {
     let (code, reason) = error_code(err);
     let mut attributes = vec![Attribute {
         kind: attr::ERROR_CODE,
@@ -171,8 +179,14 @@ mod tests {
 
     #[test]
     fn channel_number_validation() {
-        assert_eq!(decode_channel_number(&encode_channel_number(0x4000)).unwrap(), 0x4000);
-        assert_eq!(decode_channel_number(&encode_channel_number(0x7FFF)).unwrap(), 0x7FFF);
+        assert_eq!(
+            decode_channel_number(&encode_channel_number(0x4000)).unwrap(),
+            0x4000
+        );
+        assert_eq!(
+            decode_channel_number(&encode_channel_number(0x7FFF)).unwrap(),
+            0x7FFF
+        );
         assert!(decode_channel_number(&encode_channel_number(0x3FFF)).is_err());
         assert!(decode_channel_number(&encode_channel_number(0x8000)).is_err());
         assert!(decode_channel_number(&[0x40, 0x00]).is_err());

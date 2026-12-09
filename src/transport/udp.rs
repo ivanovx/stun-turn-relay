@@ -11,16 +11,24 @@ use crate::types::TurnError;
 use bytes::Bytes;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tokio::net::UdpSocket;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 use tracing::{debug, warn};
 
 /// Max accepted UDP datagram size (spec §5.3).
 pub const MAX_DATAGRAM: usize = 2048;
-/// Max concurrently running TURN control requests (flood protection).
-const MAX_INFLIGHT_CONTROL: usize = 1024;
+
+#[cfg(windows)]
+fn is_udp_connection_reset(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(10054)
+}
+
+#[cfg(not(windows))]
+fn is_udp_connection_reset(_error: &std::io::Error) -> bool {
+    false
+}
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -29,7 +37,10 @@ pub enum Outcome {
     /// A TURN request / indication (with its raw bytes, needed for MESSAGE-INTEGRITY).
     Turn(StunMessage, Bytes),
     /// ChannelData frame: payload is a zero-copy slice of the datagram.
-    ChannelData { channel: u16, payload: Bytes },
+    ChannelData {
+        channel: u16,
+        payload: Bytes,
+    },
     Drop,
 }
 
@@ -64,9 +75,11 @@ pub fn handle_datagram(data: Bytes, src: SocketAddr) -> Outcome {
         }
         (Class::Request, tm::ALLOCATE | tm::REFRESH | tm::CREATE_PERMISSION | tm::CHANNEL_BIND)
         | (Class::Indication, tm::SEND) => Outcome::Turn(msg, data),
-        (Class::Request, _) => {
-            Outcome::Reply(turn::error_response(msg.method, msg.transaction_id, TurnError::BadRequest))
-        }
+        (Class::Request, _) => Outcome::Reply(turn::error_response(
+            msg.method,
+            msg.transaction_id,
+            TurnError::BadRequest,
+        )),
         _ => {
             debug!(%src, class = ?msg.class, method = msg.method, "ignoring STUN message");
             Outcome::Drop
@@ -79,16 +92,14 @@ pub struct Transport {
     socket: Arc<UdpSocket>,
     registry: RegistryHandle,
     metrics: Arc<Metrics>,
-    control_slots: Arc<Semaphore>,
 }
 
 impl Transport {
-    pub fn new(ctx: Arc<ControlCtx>) -> Self {
+    pub fn new(ctx: Arc<ControlCtx>, socket: Arc<UdpSocket>) -> Self {
         Transport {
-            socket: ctx.socket.clone(),
+            socket,
             registry: ctx.registry.clone(),
             metrics: ctx.telemetry.metrics(),
-            control_slots: Arc::new(Semaphore::new(MAX_INFLIGHT_CONTROL)),
             ctx,
         }
     }
@@ -104,27 +115,40 @@ impl Transport {
                     let (n, src) = match res {
                         Ok(v) => v,
                         Err(e) => {
-                            warn!(error = %e, "recv_from failed");
+                            if is_udp_connection_reset(&e) {
+                                debug!(error = %e, "UDP peer reset the socket");
+                            } else {
+                                warn!(error = %e, "recv_from failed");
+                            }
                             continue;
                         }
                     };
                     if n > MAX_DATAGRAM {
                         debug!(%src, "dropping oversized datagram");
+                        self.metrics.oversize_drops.fetch_add(1, Ordering::Relaxed);
+                        self.metrics.dropped_packets.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
+                    self.metrics.received_packets.fetch_add(1, Ordering::Relaxed);
+                    self.metrics.received_bytes.fetch_add(n as u64, Ordering::Relaxed);
                     let data = Bytes::copy_from_slice(&buf[..n]);
 
                     match handle_datagram(data, src) {
                         Outcome::Reply(resp) => {
+                            let len = resp.len();
                             if let Err(e) = self.socket.send_to(&resp, src).await {
                                 warn!(%src, error = %e, "send_to failed");
+                            } else {
+                                self.metrics.sent_packets.fetch_add(1, Ordering::Relaxed);
+                                self.metrics.sent_bytes.fetch_add(len as u64, Ordering::Relaxed);
                             }
                         }
                         Outcome::ChannelData { channel, payload } => {
+                            self.metrics.channel_data_packets.fetch_add(1, Ordering::Relaxed);
                             control::handle_channel_data(&self.registry, &self.metrics, channel, payload, src);
                         }
                         Outcome::Turn(msg, raw) if msg.class == Class::Request => {
-                            match self.control_slots.clone().try_acquire_owned() {
+                            match self.ctx.control_slots.clone().try_acquire_owned() {
                                 Ok(permit) => {
                                     let ctx = self.ctx.clone();
                                     tokio::spawn(async move {
@@ -133,6 +157,7 @@ impl Transport {
                                     });
                                 }
                                 Err(_) => {
+                                    self.metrics.control_pool_drops.fetch_add(1, Ordering::Relaxed);
                                     self.metrics.dropped_packets.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
@@ -173,7 +198,8 @@ mod tests {
 
     #[test]
     fn binding_request_gets_reflexive_address() {
-        let Outcome::Reply(resp) = handle_datagram(msg(Class::Request, method::BINDING), src()) else {
+        let Outcome::Reply(resp) = handle_datagram(msg(Class::Request, method::BINDING), src())
+        else {
             panic!("expected reply");
         };
         let parsed = StunMessage::parse(&resp).unwrap();
@@ -186,7 +212,10 @@ mod tests {
 
     #[test]
     fn garbage_and_binding_indication_are_dropped() {
-        assert!(matches!(handle_datagram(Bytes::from_static(b"hello"), src()), Outcome::Drop));
+        assert!(matches!(
+            handle_datagram(Bytes::from_static(b"hello"), src()),
+            Outcome::Drop
+        ));
         assert!(matches!(
             handle_datagram(msg(Class::Indication, method::BINDING), src()),
             Outcome::Drop
@@ -195,7 +224,12 @@ mod tests {
 
     #[test]
     fn turn_messages_are_routed() {
-        for m in [tm::ALLOCATE, tm::REFRESH, tm::CREATE_PERMISSION, tm::CHANNEL_BIND] {
+        for m in [
+            tm::ALLOCATE,
+            tm::REFRESH,
+            tm::CREATE_PERMISSION,
+            tm::CHANNEL_BIND,
+        ] {
             assert!(matches!(
                 handle_datagram(msg(Class::Request, m), src()),
                 Outcome::Turn(..)

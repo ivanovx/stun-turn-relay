@@ -18,7 +18,10 @@ services:
       MAX_ALLOCATIONS: ${MAX_ALLOCATIONS:-2000}
       MAX_ALLOCATIONS_PER_USER: ${MAX_ALLOCATIONS_PER_USER:-16}
       ALLOCATION_LIFETIME_SECS: ${ALLOCATION_LIFETIME_SECS:-300}
-      CHANNEL_CAP: ${CHANNEL_CAP:-512}
+      CHANNEL_CAP: ${CHANNEL_CAP:-2048}
+      CONTROL_POOL: ${CONTROL_POOL:-4096}
+      # Concurrent UDP receive workers; unset/0 uses the container's detected CPU count.
+      UDP_WORKERS: ${UDP_WORKERS:-}
       # Optional coturn-style peer rules (comma separated: IP, CIDR or start-end range).
       ALLOWED_PEER_IPS: ${ALLOWED_PEER_IPS:-}
       DENIED_PEER_IPS: ${DENIED_PEER_IPS:-}

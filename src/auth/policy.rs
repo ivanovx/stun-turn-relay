@@ -39,7 +39,9 @@ impl FromStr for IpRange {
     fn from_str(s: &str) -> Result<Self, String> {
         let s = s.trim();
         let ip = |t: &str| -> Result<IpAddr, String> {
-            t.trim().parse::<IpAddr>().map_err(|_| format!("invalid IP address in {s:?}"))
+            t.trim()
+                .parse::<IpAddr>()
+                .map_err(|_| format!("invalid IP address in {s:?}"))
         };
 
         if let Some((a, b)) = s.split_once('-') {
@@ -74,7 +76,11 @@ impl FromStr for IpRange {
                     if prefix > 32 {
                         return Err(format!("IPv4 prefix must be 0..=32 in {s:?}"));
                     }
-                    let mask = if prefix == 0 { 0u32 } else { u32::MAX << (32 - prefix) };
+                    let mask = if prefix == 0 {
+                        0u32
+                    } else {
+                        u32::MAX << (32 - prefix)
+                    };
                     let start = u32::from(v4) & mask;
                     Ok(IpRange::V4(start, start | !mask))
                 }
@@ -82,7 +88,11 @@ impl FromStr for IpRange {
                     if prefix > 128 {
                         return Err(format!("IPv6 prefix must be 0..=128 in {s:?}"));
                     }
-                    let mask = if prefix == 0 { 0u128 } else { u128::MAX << (128 - prefix) };
+                    let mask = if prefix == 0 {
+                        0u128
+                    } else {
+                        u128::MAX << (128 - prefix)
+                    };
                     let start = u128::from(v6) & mask;
                     Ok(IpRange::V6(start, start | !mask))
                 }
@@ -113,10 +123,10 @@ impl PeerPolicy {
         if self.allowed.iter().any(|r| r.contains(ip)) {
             return None;
         }
-        if !self.allow_private {
-            if let Some(reason) = forbidden_reason(ip) {
-                return Some(reason);
-            }
+        if !self.allow_private
+            && let Some(reason) = forbidden_reason(ip)
+        {
+            return Some(reason);
         }
         if self.denied.iter().any(|r| r.contains(ip)) {
             return Some("denied-by-config");
@@ -128,7 +138,10 @@ impl PeerPolicy {
 /// ::ffff:a.b.c.d is judged as the embedded IPv4 address.
 fn normalize(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
         v4 => v4,
     }
 }
@@ -195,8 +208,18 @@ mod tests {
     #[test]
     fn blocks_internal_ipv4() {
         for ip in [
-            "127.0.0.1", "127.255.255.254", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1",
-            "169.254.169.254", "0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.255", "255.255.255.255",
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "0.1.2.3",
+            "224.0.0.1",
+            "239.255.255.255",
+            "255.255.255.255",
         ] {
             assert!(blocked(ip), "{ip} should be blocked");
         }
@@ -204,14 +227,31 @@ mod tests {
 
     #[test]
     fn allows_public_ipv4() {
-        for ip in ["8.8.8.8", "203.0.113.10", "172.15.0.1", "172.32.0.1", "192.169.0.1", "1.1.1.1"] {
+        for ip in [
+            "8.8.8.8",
+            "203.0.113.10",
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.169.0.1",
+            "1.1.1.1",
+        ] {
             assert!(!blocked(ip), "{ip} should be allowed");
         }
     }
 
     #[test]
     fn blocks_internal_ipv6() {
-        for ip in ["::1", "::", "fc00::1", "fd12:3456::1", "fe80::1", "febf::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1"] {
+        for ip in [
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "febf::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
             assert!(blocked(ip), "{ip} should be blocked");
         }
     }
@@ -248,8 +288,19 @@ mod tests {
 
     #[test]
     fn rejects_invalid_ranges() {
-        for bad in ["", "nope", "10.0.0.0/33", "::/129", "10.0.0.9-10.0.0.1", "10.0.0.1-::1", "10.0.0.0/x"] {
-            assert!(bad.parse::<IpRange>().is_err(), "{bad:?} should be rejected");
+        for bad in [
+            "",
+            "nope",
+            "10.0.0.0/33",
+            "::/129",
+            "10.0.0.9-10.0.0.1",
+            "10.0.0.1-::1",
+            "10.0.0.0/x",
+        ] {
+            assert!(
+                bad.parse::<IpRange>().is_err(),
+                "{bad:?} should be rejected"
+            );
         }
     }
 
@@ -258,7 +309,10 @@ mod tests {
         let p = PeerPolicy {
             allow_private: false,
             allowed: vec!["10.1.2.0/24".parse().unwrap()],
-            denied: vec!["8.8.8.0-8.8.8.255".parse().unwrap(), "203.0.113.7".parse().unwrap()],
+            denied: vec![
+                "8.8.8.0-8.8.8.255".parse().unwrap(),
+                "203.0.113.7".parse().unwrap(),
+            ],
         };
         assert_eq!(p.check(ip("10.1.2.3")), None); // exception beats the built-in "private" rule
         assert_eq!(p.check(ip("10.9.9.9")), Some("private"));

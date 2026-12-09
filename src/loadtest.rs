@@ -5,8 +5,8 @@
 //! Run it from another machine for realistic numbers, and watch the server's
 //! memory with `docker stats` while it runs.
 
-use crate::auth::hmac_auth::{long_term_key, HmacAlgo, HmacAuth};
-use crate::protocol::stun::{encode_xor_address, Attribute, Class, StunMessage};
+use crate::auth::hmac_auth::{HmacAlgo, HmacAuth, long_term_key};
+use crate::protocol::stun::{Attribute, Class, StunMessage, encode_xor_address};
 use crate::protocol::turn::{self, attr, method};
 use bytes::Bytes;
 use std::net::{IpAddr, SocketAddr};
@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
-use tokio::time::{interval, timeout, timeout_at, Instant as TokioInstant, MissedTickBehavior};
+use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval, timeout, timeout_at};
 
 const CHANNEL: u16 = 0x4000;
 
@@ -97,12 +97,24 @@ fn unix_now() -> u64 {
 async fn rpc(sock: &UdpSocket, server: SocketAddr, req: Bytes) -> Option<StunMessage> {
     sock.send_to(&req, server).await.ok()?;
     let mut buf = vec![0u8; 2048];
-    let n = timeout(Duration::from_secs(2), sock.recv(&mut buf)).await.ok()?.ok()?;
+    let n = timeout(Duration::from_secs(2), sock.recv(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
     StunMessage::parse(&Bytes::copy_from_slice(&buf[..n])).ok()
 }
 
-async fn run_client(idx: u32, p: Arc<Params>, peer: SocketAddr, start: Instant) -> Option<ClientResult> {
-    let bind = if p.server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+async fn run_client(
+    idx: u32,
+    p: Arc<Params>,
+    peer: SocketAddr,
+    start: Instant,
+) -> Option<ClientResult> {
+    let bind = if p.server.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
     let sock = Arc::new(UdpSocket::bind(bind).await.ok()?);
 
     // 1. Unauthenticated request -> 401 with NONCE.
@@ -122,7 +134,8 @@ async fn run_client(idx: u32, p: Arc<Params>, peer: SocketAddr, start: Instant) 
 
     // 2. Credentials, exactly as the messenger backend would mint them.
     let auth = HmacAuth::new(&p.secret, &p.realm).with_algos(vec![p.algo]);
-    let (username, password) = auth.issue_credentials(&format!("loadtest-{idx}"), unix_now() + 3600);
+    let (username, password) =
+        auth.issue_credentials(&format!("loadtest-{idx}"), unix_now() + 3600);
     let creds = Creds {
         key: long_term_key(&username, &p.realm, &password),
         username,
@@ -137,7 +150,10 @@ async fn run_client(idx: u32, p: Arc<Params>, peer: SocketAddr, start: Instant) 
         creds.request(
             txn(idx, 1),
             method::ALLOCATE,
-            vec![attr_of(attr::REQUESTED_TRANSPORT, &[turn::TRANSPORT_UDP, 0, 0, 0])],
+            vec![attr_of(
+                attr::REQUESTED_TRANSPORT,
+                &[turn::TRANSPORT_UDP, 0, 0, 0],
+            )],
         ),
     )
     .await?;
@@ -173,30 +189,26 @@ async fn run_client(idx: u32, p: Arc<Params>, peer: SocketAddr, start: Instant) 
         let (mut jitter_sum, mut jitter_n) = (0u64, 0u64);
         let mut last: Option<u32> = None;
         let mut buf = vec![0u8; 2048];
-        loop {
-            match timeout_at(end, rx_sock.recv(&mut buf)).await {
-                Ok(Ok(n)) => {
-                    if !turn::is_channel_data(&buf[..n]) {
-                        continue;
-                    }
-                    let Ok((_, payload)) = turn::parse_channel_data(&Bytes::copy_from_slice(&buf[..n])) else {
-                        continue;
-                    };
-                    if payload.len() < 16 {
-                        continue;
-                    }
-                    let sent_us = u64::from_be_bytes(payload[8..16].try_into().unwrap());
-                    let now_us = start.elapsed().as_micros() as u64;
-                    let rtt = now_us.saturating_sub(sent_us).min(u32::MAX as u64) as u32;
-                    if let Some(prev) = last {
-                        jitter_sum += (rtt as i64 - prev as i64).unsigned_abs();
-                        jitter_n += 1;
-                    }
-                    last = Some(rtt);
-                    rtts.push(rtt);
-                }
-                _ => break,
+        while let Ok(Ok(n)) = timeout_at(end, rx_sock.recv(&mut buf)).await {
+            if !turn::is_channel_data(&buf[..n]) {
+                continue;
             }
+            let Ok((_, payload)) = turn::parse_channel_data(&Bytes::copy_from_slice(&buf[..n]))
+            else {
+                continue;
+            };
+            if payload.len() < 16 {
+                continue;
+            }
+            let sent_us = u64::from_be_bytes(payload[8..16].try_into().unwrap());
+            let now_us = start.elapsed().as_micros() as u64;
+            let rtt = now_us.saturating_sub(sent_us).min(u32::MAX as u64) as u32;
+            if let Some(prev) = last {
+                jitter_sum += (rtt as i64 - prev as i64).unsigned_abs();
+                jitter_n += 1;
+            }
+            last = Some(rtt);
+            rtts.push(rtt);
         }
         (rtts, jitter_sum, jitter_n)
     });
@@ -315,7 +327,10 @@ impl Report {
             p.seconds,
             self.clients_ok as f64 * p.pps as f64 * p.payload.max(16) as f64 * 8.0 / 1_000_000.0
         );
-        println!("packets:       sent {}, echoed {}, lost {} ({loss_pct:.2}%)", self.sent, self.received, lost);
+        println!(
+            "packets:       sent {}, echoed {}, lost {} ({loss_pct:.2}%)",
+            self.sent, self.received, lost
+        );
         println!(
             "rtt (ms):      p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}",
             ms(percentile(&rtts, 0.50)),
@@ -356,7 +371,9 @@ env:   AUTH_SECRET (required, same as the server), REALM (default: relay),\n\
         return ExitCode::from(2);
     };
     if clients == 0 || seconds == 0 || pps == 0 || pps > 1000 || payload > 1400 {
-        eprintln!("invalid arguments (clients/seconds >= 1, 1 <= pps <= 1000, payload <= 1400)\n{USAGE}");
+        eprintln!(
+            "invalid arguments (clients/seconds >= 1, 1 <= pps <= 1000, payload <= 1400)\n{USAGE}"
+        );
         return ExitCode::from(2);
     }
     let Ok(secret) = std::env::var("AUTH_SECRET") else {

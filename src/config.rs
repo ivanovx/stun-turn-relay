@@ -10,6 +10,8 @@ use std::str::FromStr;
 pub const MAX_LIFETIME_SECS: u32 = 600;
 pub const MAX_CREDENTIAL_GRACE_SECS: u64 = 86_400;
 const MIN_SECRET_LEN: usize = 16;
+const MAX_UDP_WORKERS: usize = 64;
+const MAX_CONTROL_POOL: usize = 16384;
 
 #[derive(Clone)]
 pub struct Config {
@@ -36,6 +38,8 @@ pub struct Config {
     /// Extra denied ranges (like coturn `denied-peer-ip`).
     pub denied_peer_ips: Vec<IpRange>,
     pub channel_cap: usize,
+    pub control_pool: usize,
+    pub udp_workers: usize,
     pub metrics_addr: Option<SocketAddr>,
 }
 
@@ -58,6 +62,8 @@ impl fmt::Debug for Config {
             .field("allowed_peer_ips", &self.allowed_peer_ips.len())
             .field("denied_peer_ips", &self.denied_peer_ips.len())
             .field("channel_cap", &self.channel_cap)
+            .field("control_pool", &self.control_pool)
+            .field("udp_workers", &self.udp_workers)
             .field("metrics_addr", &self.metrics_addr)
             .finish()
     }
@@ -93,7 +99,9 @@ impl Config {
             allow_private_peers: parse_or(&get, "ALLOW_PRIVATE_PEERS", false)?,
             allowed_peer_ips: parse_ranges(&get, "ALLOWED_PEER_IPS")?,
             denied_peer_ips: parse_ranges(&get, "DENIED_PEER_IPS")?,
-            channel_cap: parse_or(&get, "CHANNEL_CAP", 512)?,
+            channel_cap: parse_or(&get, "CHANNEL_CAP", 2048)?,
+            control_pool: parse_or(&get, "CONTROL_POOL", 4096)?,
+            udp_workers: parse_or(&get, "UDP_WORKERS", default_udp_workers())?,
             metrics_addr: parse_opt(&get, "METRICS_ADDR")?,
         };
         cfg.validate()?;
@@ -108,7 +116,11 @@ impl Config {
         };
 
         if self.auth_secret.len() < MIN_SECRET_LEN {
-            return Err(bad("AUTH_SECRET", "<redacted>".into(), "must be at least 16 characters"));
+            return Err(bad(
+                "AUTH_SECRET",
+                "<redacted>".into(),
+                "must be at least 16 characters",
+            ));
         }
         if self.credential_grace_secs > MAX_CREDENTIAL_GRACE_SECS {
             return Err(bad(
@@ -118,10 +130,18 @@ impl Config {
             ));
         }
         if self.realm.len() > 255 {
-            return Err(bad("REALM", self.realm.clone(), "must be at most 255 bytes"));
+            return Err(bad(
+                "REALM",
+                self.realm.clone(),
+                "must be at most 255 bytes",
+            ));
         }
         if self.relay_min_port < 1024 {
-            return Err(bad("RELAY_MIN_PORT", self.relay_min_port.to_string(), "must be >= 1024"));
+            return Err(bad(
+                "RELAY_MIN_PORT",
+                self.relay_min_port.to_string(),
+                "must be >= 1024",
+            ));
         }
         if self.relay_min_port > self.relay_max_port {
             return Err(bad(
@@ -133,7 +153,9 @@ impl Config {
         if self.max_allocations == 0 {
             return Err(bad("MAX_ALLOCATIONS", "0".into(), "must be > 0"));
         }
-        if self.max_allocations_per_user == 0 || self.max_allocations_per_user > self.max_allocations {
+        if self.max_allocations_per_user == 0
+            || self.max_allocations_per_user > self.max_allocations
+        {
             return Err(bad(
                 "MAX_ALLOCATIONS_PER_USER",
                 self.max_allocations_per_user.to_string(),
@@ -150,6 +172,20 @@ impl Config {
         if self.channel_cap == 0 {
             return Err(bad("CHANNEL_CAP", "0".into(), "must be > 0"));
         }
+        if self.control_pool == 0 || self.control_pool > MAX_CONTROL_POOL {
+            return Err(bad(
+                "CONTROL_POOL",
+                self.control_pool.to_string(),
+                "must be in 1..=16384",
+            ));
+        }
+        if self.udp_workers == 0 || self.udp_workers > MAX_UDP_WORKERS {
+            return Err(bad(
+                "UDP_WORKERS",
+                self.udp_workers.to_string(),
+                "must be in 1..=64",
+            ));
+        }
         Ok(())
     }
 
@@ -158,6 +194,12 @@ impl Config {
         let ports = (self.relay_max_port - self.relay_min_port) as usize + 1;
         self.max_allocations.min(ports)
     }
+}
+
+fn default_udp_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|count| count.get().clamp(1, MAX_UDP_WORKERS))
+        .unwrap_or(1)
 }
 
 fn parse_or<T>(
@@ -172,7 +214,10 @@ where
     Ok(parse_opt(get, key)?.unwrap_or(default))
 }
 
-fn parse_opt<T>(get: &impl Fn(&str) -> Option<String>, key: &'static str) -> Result<Option<T>, ConfigError>
+fn parse_opt<T>(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<Option<T>, ConfigError>
 where
     T: FromStr,
     T::Err: fmt::Display,
@@ -208,7 +253,7 @@ fn parse_algos(get: &impl Fn(&str) -> Option<String>) -> Result<Vec<HmacAlgo>, C
                     key: "AUTH_HMAC_ALGO",
                     value: raw.clone(),
                     reason,
-                })
+                });
             }
         }
     }
@@ -223,7 +268,10 @@ fn parse_algos(get: &impl Fn(&str) -> Option<String>) -> Result<Vec<HmacAlgo>, C
 }
 
 /// ALLOWED_PEER_IPS / DENIED_PEER_IPS: comma separated IPs, CIDRs or `start-end` ranges.
-fn parse_ranges(get: &impl Fn(&str) -> Option<String>, key: &'static str) -> Result<Vec<IpRange>, ConfigError> {
+fn parse_ranges(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<Vec<IpRange>, ConfigError> {
     let Some(raw) = get(key) else {
         return Ok(Vec::new());
     };
@@ -268,6 +316,7 @@ mod tests {
         assert_eq!(c.credential_grace_secs, 3600);
         assert!(!c.allow_private_peers);
         assert!(c.allowed_peer_ips.is_empty() && c.denied_peer_ips.is_empty());
+        assert_eq!(c.control_pool, 4096);
     }
 
     #[test]
@@ -285,6 +334,7 @@ mod tests {
             ("MAX_ALLOCATIONS_PER_USER", "2"),
             ("REALM", "example.org"),
             ("ALLOW_PRIVATE_PEERS", "true"),
+            ("UDP_WORKERS", "8"),
         ])
         .unwrap();
         assert_eq!(c.listen_addr.port(), 5000);
@@ -292,6 +342,7 @@ mod tests {
         assert_eq!(c.max_allocations, 10);
         assert_eq!(c.realm, "example.org");
         assert!(c.allow_private_peers);
+        assert_eq!(c.udp_workers, 8);
     }
 
     #[test]
@@ -321,7 +372,10 @@ mod tests {
     fn peer_ranges_parsing() {
         let c = cfg(&[
             ("ALLOWED_PEER_IPS", "10.1.2.0/24"),
-            ("DENIED_PEER_IPS", "8.8.8.0-8.8.8.255, 203.0.113.7 ,fd00::/8"),
+            (
+                "DENIED_PEER_IPS",
+                "8.8.8.0-8.8.8.255, 203.0.113.7 ,fd00::/8",
+            ),
         ])
         .unwrap();
         assert_eq!(c.allowed_peer_ips.len(), 1);
@@ -332,13 +386,26 @@ mod tests {
 
     #[test]
     fn grace_is_bounded() {
-        assert_eq!(cfg(&[("CREDENTIAL_GRACE_SECS", "0")]).unwrap().credential_grace_secs, 0);
+        assert_eq!(
+            cfg(&[("CREDENTIAL_GRACE_SECS", "0")])
+                .unwrap()
+                .credential_grace_secs,
+            0
+        );
         assert!(cfg(&[("CREDENTIAL_GRACE_SECS", "86401")]).is_err());
     }
 
     #[test]
     fn rejects_inverted_port_range() {
         assert!(cfg(&[("RELAY_MIN_PORT", "50000"), ("RELAY_MAX_PORT", "49999")]).is_err());
+    }
+
+    #[test]
+    fn udp_workers_are_bounded() {
+        assert_eq!(cfg(&[("UDP_WORKERS", "1")]).unwrap().udp_workers, 1);
+        assert_eq!(cfg(&[("UDP_WORKERS", "64")]).unwrap().udp_workers, 64);
+        assert!(cfg(&[("UDP_WORKERS", "0")]).is_err());
+        assert!(cfg(&[("UDP_WORKERS", "65")]).is_err());
     }
 
     #[test]

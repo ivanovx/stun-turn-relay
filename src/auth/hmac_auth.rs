@@ -15,9 +15,9 @@
 use crate::protocol::stun::{self, Attribute, StunMessage};
 use crate::protocol::turn::attr;
 use crate::types::TurnError;
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use sha1::Sha1;
 use sha2::Sha256;
@@ -40,7 +40,9 @@ impl FromStr for HmacAlgo {
         match s.trim().to_ascii_lowercase().as_str() {
             "sha1" => Ok(HmacAlgo::Sha1),
             "sha256" => Ok(HmacAlgo::Sha256),
-            other => Err(format!("unknown algorithm {other:?} (expected sha1 or sha256)")),
+            other => Err(format!(
+                "unknown algorithm {other:?} (expected sha1 or sha256)"
+            )),
         }
     }
 }
@@ -122,12 +124,14 @@ impl HmacAuth {
         if mac.len() != 8 {
             return false;
         }
-        let mut m = Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key length");
+        let mut m =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key length");
         m.update(format!("nonce:{ts_hex}").as_bytes());
         if m.verify_truncated_left(&mac).is_err() {
             return false;
         }
-        ts <= now_unix.saturating_add(NONCE_FUTURE_SKEW_SECS) && now_unix.saturating_sub(ts) <= NONCE_LIFETIME_SECS
+        ts <= now_unix.saturating_add(NONCE_FUTURE_SKEW_SECS)
+            && now_unix.saturating_sub(ts) <= NONCE_LIFETIME_SECS
     }
 
     /// REALM + fresh NONCE attributes for 401 / 438 responses.
@@ -146,7 +150,12 @@ impl HmacAuth {
 
     /// Strict verification (used for Allocate): the credentials must not be expired.
     /// `Unauthorized` -> 401, `StaleNonce` -> 438 (both get a fresh challenge).
-    pub fn authenticate(&self, msg: &StunMessage, raw: &[u8], now_unix: u64) -> Result<Authenticated, TurnError> {
+    pub fn authenticate(
+        &self,
+        msg: &StunMessage,
+        raw: &[u8],
+        now_unix: u64,
+    ) -> Result<Authenticated, TurnError> {
         self.verify(msg, raw, now_unix, 0, None)
     }
 
@@ -197,10 +206,10 @@ impl HmacAuth {
         if expiry.saturating_add(grace_secs) <= now_unix {
             return Err(TurnError::Unauthorized);
         }
-        if let Some(owner) = owner {
-            if owner != user_id {
-                return Err(TurnError::Unauthorized);
-            }
+        if let Some(owner) = owner
+            && owner != user_id
+        {
+            return Err(TurnError::Unauthorized);
         }
 
         for &algo in &self.algos {
@@ -214,7 +223,8 @@ impl HmacAuth {
     }
 
     fn nonce_mac(&self, ts_hex: &str) -> Vec<u8> {
-        let mut m = Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key length");
+        let mut m =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key length");
         m.update(format!("nonce:{ts_hex}").as_bytes());
         m.finalize().into_bytes().to_vec()
     }
@@ -241,7 +251,8 @@ fn hmac_tag(algo: HmacAlgo, secret: &[u8], data: &[u8]) -> Vec<u8> {
             m.finalize().into_bytes().to_vec()
         }
         HmacAlgo::Sha256 => {
-            let mut m = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
+            let mut m =
+                Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
             m.update(data);
             m.finalize().into_bytes().to_vec()
         }
@@ -281,7 +292,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -362,8 +373,9 @@ mod tests {
         let a = HmacAuth::new("Jefe", REALM);
         let data = "what do ya want for nothing?";
         let sha1 = STANDARD.encode(hex_decode("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79").unwrap());
-        let sha256 = STANDARD
-            .encode(hex_decode("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843").unwrap());
+        let sha256 = STANDARD.encode(
+            hex_decode("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843").unwrap(),
+        );
         assert_eq!(a.password_for_algo(data, HmacAlgo::Sha1), sha1);
         assert_eq!(a.password_for_algo(data, HmacAlgo::Sha256), sha256);
         assert_eq!(a.password_for(data), sha256); // default primary algorithm
@@ -413,9 +425,15 @@ mod tests {
         let from_sha256_backend = signed_request(&sha256, "alice", NOW + 100, NOW);
 
         assert!(check(&sha1, &from_sha1_backend).is_ok());
-        assert_eq!(check(&sha1, &from_sha256_backend).err(), Some(TurnError::Unauthorized));
+        assert_eq!(
+            check(&sha1, &from_sha256_backend).err(),
+            Some(TurnError::Unauthorized)
+        );
         assert!(check(&sha256, &from_sha256_backend).is_ok());
-        assert_eq!(check(&sha256, &from_sha1_backend).err(), Some(TurnError::Unauthorized));
+        assert_eq!(
+            check(&sha256, &from_sha1_backend).err(),
+            Some(TurnError::Unauthorized)
+        );
         assert!(check(&both, &from_sha1_backend).is_ok());
         assert!(check(&both, &from_sha256_backend).is_ok());
     }
@@ -436,12 +454,21 @@ mod tests {
         // Strict check (new allocation): expired credentials are refused.
         assert_eq!(check(&a, &expired_10s).err(), Some(TurnError::Unauthorized));
         // Existing allocation owned by alice: within the grace window it is accepted.
-        assert_eq!(check_session(&a, &expired_10s, "alice").unwrap().user_id, "alice");
+        assert_eq!(
+            check_session(&a, &expired_10s, "alice").unwrap().user_id,
+            "alice"
+        );
         // Beyond the grace window it is refused again.
-        assert_eq!(check_session(&a, &expired_100s, "alice").err(), Some(TurnError::Unauthorized));
+        assert_eq!(
+            check_session(&a, &expired_100s, "alice").err(),
+            Some(TurnError::Unauthorized)
+        );
         // Somebody else's allocation: refused even with valid credentials.
         let fresh_bob = signed_request(&a, "bob", NOW + 100, NOW);
-        assert_eq!(check_session(&a, &fresh_bob, "alice").err(), Some(TurnError::Unauthorized));
+        assert_eq!(
+            check_session(&a, &fresh_bob, "alice").err(),
+            Some(TurnError::Unauthorized)
+        );
         // Grace 0 disables the feature.
         assert_eq!(
             check_session(&auth(), &expired_10s, "alice").err(),
@@ -479,7 +506,10 @@ mod tests {
         // Flip a header byte (transaction id): MESSAGE-INTEGRITY covers it.
         let mut bytes = signed_request(&a, "alice", NOW + 100, NOW).to_vec();
         bytes[10] ^= 0xFF;
-        assert_eq!(check(&a, &Bytes::from(bytes)).err(), Some(TurnError::Unauthorized));
+        assert_eq!(
+            check(&a, &Bytes::from(bytes)).err(),
+            Some(TurnError::Unauthorized)
+        );
     }
 
     #[test]

@@ -16,7 +16,9 @@
 | `MAX_ALLOCATIONS` | `2000` | Глобален лимит (реално най-много размера на порт-диапазона) |
 | `MAX_ALLOCATIONS_PER_USER` | `16` | На `user_id` |
 | `ALLOCATION_LIFETIME_SECS` | `300` | Подразбиращ се lifetime, от 1 до 600 |
-| `CHANNEL_CAP` | `512` | Опашка на allocation |
+| `CHANNEL_CAP` | `2048` | Опашка на allocation |
+| `CONTROL_POOL` | `4096` | Максимум едновременни TURN control handlers (1 до 16384) |
+| `UDP_WORKERS` | CPU parallelism (1 до 64) | Receive tasks, които споделят един UDP socket |
 | `ALLOWED_PEER_IPS` | празно | Изключения от забраните (IP, CIDR или `a-b`, през запетая) |
 | `DENIED_PEER_IPS` | празно | Допълнителни забранени диапазони |
 | `ALLOW_PRIVATE_PEERS` | `false` | **Само за разработка**: изключва вградените забрани |

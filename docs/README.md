@@ -10,6 +10,7 @@
 | 4 | [Протокол и сигурност](04-protocol-security.md) | Формати на пакетите, атрибути, схема за credentials, модел на заплахите, лимити, кодове за грешки |
 | 5 | [Експлоатация и тестове](05-operations-testing.md) | Конфигурация, метрики, внедряване, капацитет, troubleshooting, тестове, оптимизации |
 | 6 | [Замяна на coturn](06-coturn-migration.md) | Разлики с coturn, решения, TCP варианти, план за проверка |
+| 7 | [Детайлен функционален анализ](07-functional-analysis.md) | Концепция, компоненти, алгоритми, функции, правила, потоци и поведение |
 
 ## Как да четеш
 
@@ -18,6 +19,7 @@
 - Правиш **интеграция с backend-а или ревю на сигурността** -> 4.
 - **Пускаш в продукция** -> 5.
 - **Заменяш coturn** -> 6.
+- Искаш **подробен анализ на кода и поведението** -> 7.
 
 ## Обща картина
 
@@ -32,7 +34,7 @@ flowchart LR
 
 ## Рендиране на диаграмите
 
-Диаграмите са в Mermaid блокове. Рендират се директно в GitHub, GitLab, VS Code (Markdown Preview Mermaid Support), Obsidian и Mermaid Live Editor (mermaid.live). Ползвани са само стабилни типове: `flowchart`, `sequenceDiagram`, `classDiagram`, `stateDiagram-v2`, `erDiagram`. Всички диаграми са проверени с Mermaid CLI.
+Диаграмите са в Mermaid блокове. Рендират се директно в GitHub, GitLab, VS Code (Markdown Preview Mermaid Support), Obsidian и Mermaid Live Editor (mermaid.live). Документацията използва Mermaid диаграми за архитектура, последователности, класове, състояния и данни.
 
 ## Речник
 
