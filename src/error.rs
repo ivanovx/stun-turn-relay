@@ -34,28 +34,32 @@ impl std::error::Error for CodecError {}
 
 /// Configuration errors (env parsing / validation).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigError {
-    Invalid {
-        key: &'static str,
-        value: String,
-        reason: String,
-    },
+pub struct ConfigError {
+    key: &'static str,
+    value: String,
+    reason: String,
+}
+
+impl ConfigError {
+    pub fn new(key: &'static str, value: impl Into<String>, reason: impl Into<String>) -> Self {
+        ConfigError {
+            key,
+            value: value.into(),
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid { key, value, reason } => {
-                write!(f, "invalid config {key}={value:?}: {reason}")
-            }
-        }
+        let ConfigError { key, value, reason } = self;
+        write!(f, "invalid config {key}={value:?}: {reason}")
     }
 }
 
 impl std::error::Error for ConfigError {}
 
-/// TURN-level errors (used from Phase 2 on; defined now per spec §4).
-#[allow(dead_code)]
+/// Reasons to refuse a TURN request; `protocol::turn` maps them to error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnError {
     BadRequest,

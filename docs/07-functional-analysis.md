@@ -86,7 +86,7 @@ flowchart TD
 | Async runtime | Tokio | `~1.53` | UDP/TCP I/O, tasks, channels, timers, shutdown |
 | Пакетни буфери | `bytes` | `1.12` | Immutable `Bytes` и slicing на payload |
 | Concurrent route map | `dashmap` | `6.1` | Lookup на allocation по клиентски адрес |
-| Сокети | `socket2` | `0.6` | Конфигуриране на UDP socket buffers и reuse |
+| Сокети | `socket2` | `0.6` | Конфигуриране на UDP socket buffers |
 | Криптография | `hmac`, `sha1`, `sha2`, `md-5`, `base64` | Виж `Cargo.toml` и `Cargo.lock` | TURN credentials, nonce и MESSAGE-INTEGRITY |
 | Логове | `tracing`, `tracing-subscriber` | Виж `Cargo.toml` и `Cargo.lock` | Structured logs и `RUST_LOG` филтър |
 | Метрики | Собствен HTTP handler | Няма външен HTTP framework | `/metrics` и `/healthz` |
@@ -148,23 +148,23 @@ flowchart LR
 
 | Компонент или тип | Модул | Отговорност |
 |---|---|---|
-| `app::run` | `app.rs` | Инициализира tracing, конфигурация, sockets, registry, telemetry и server tasks |
-| `Transport` | `transport/udp.rs` | Чете основния UDP socket, брои входящи пакети и ги класифицира |
-| `Outcome` | `transport/udp.rs` | Резултат от класификация: отговор, TURN заявка, ChannelData или drop |
-| `ControlCtx` | `transport/control.rs` | Споделен контекст за credentials, peer policy, registry и control pool |
-| `StunMessage`, `Attribute`, `Class` | `protocol/stun.rs` | STUN message model, parser, encoder и атрибути |
-| TURN helpers | `protocol/turn.rs` | Методи, атрибути, ChannelData framing и TURN error mapping |
-| `HmacAuth`, `Authenticated` | `auth/hmac_auth.rs` | Credentials, nonce, session ownership и MESSAGE-INTEGRITY |
-| `PeerPolicy`, `IpRange` | `auth/policy.rs` | Нормализация и проверка peer IP диапазони |
-| `Config` | `config.rs` | Чете и валидира runtime конфигурацията |
-| `RegistryHandle` | `registry/mod.rs` | Cloneable API към registry actor и бърз route lookup |
-| `RegistryActor`, `AllocRecord` | `registry/mod.rs` | Admission, портове, per-user/global квоти и cleanup |
-| `AllocationHandle`, `AllocationInfo`, `AllocationId` | `types.rs` | Публични вътрешни описания на allocation |
-| `AllocationCmd`, `RegistryCmd`, `RegistryEvent` | `types.rs` | Типизирани actor съобщения |
-| `allocation::Actor` | `allocation/mod.rs` | Частен actor за един allocation; притежава relay socket и peer state |
-| `Telemetry`, `Metrics`, `TelemetryEvent` | `telemetry/mod.rs` | Bounded events, атомни counters и Prometheus rendering |
+| `app::run`, `Server` | `app/` | Logging, конфигурация, свързване на компонентите, graceful shutdown |
+| `Listener` | `transport/listener.rs` | Чете основния UDP socket, брои входящи пакети и ги насочва |
+| `Datagram`, `classify` | `transport/classify.rs` | Класификация: отговор, TURN заявка, Send indication, ChannelData или drop |
+| `bind_udp`, `MAX_DATAGRAM` | `udp.rs` | Ексклузивен bind и размер на буферите |
+| `ControlContext`, `handle_request` | `control/` | Автентикация и по един handler на TURN метод |
+| `StunMessage`, `Attribute`, `Class` | `protocol/stun/` | STUN модел, parser, encoder, адреси, MESSAGE-INTEGRITY, FINGERPRINT |
+| TURN helpers | `protocol/turn/` | Методи, атрибути, ChannelData framing и error responses |
+| `Authenticator`, `CredentialIssuer`, `NonceIssuer` | `auth/` | Credentials, nonce и собственост на allocation |
+| `PeerPolicy`, `IpRange` | `policy/` | Проверка на peer IP адреси |
+| `Config`, `Secret` | `config/` | Чете и валидира runtime конфигурацията |
+| `RegistryHandle` | `registry/mod.rs` | Cloneable API към registry и бърз route lookup |
+| `RegistryActor`, `Record`, `PortPool`, `Quotas` | `registry/` | Admission, портове, квоти, retransmissions и cleanup |
+| `AllocationHandle` | `allocation/handle.rs` | Единственият начин за говорене с allocation |
+| `allocation::Actor`, `Permissions`, `Channels` | `allocation/` | Task за един allocation; притежава relay socket и peer state |
+| `Telemetry`, `Metrics`, `TelemetryEvent` | `telemetry/` | Bounded events, атомни counters и Prometheus rendering |
 | Metrics HTTP handler | `telemetry/http.rs` | Ограничен брой TCP connections за `/metrics` и `/healthz` |
-| `Params`, `Report`, `run_with` | `loadtest.rs` | Тестов клиент, echo peer и RTT/loss report |
+| `Params`, `Report`, `run` | `loadtest/` | Тестови клиенти, echo peer и RTT/loss report |
 | `CodecError`, `TurnError`, `ConfigError` | `error.rs` | Грешки за parser, TURN заявки и конфигурация |
 
 Rust няма класове в OOP смисъл; структурата е изградена от `struct`, `enum`, модули и функции. В документацията „allocation actor“ означава концептуално поведение на частния `allocation::Actor`, а не тип с име `AllocationActor`.
@@ -214,7 +214,7 @@ flowchart TD
     FlushTelemetry --> BootDone
 ```
 
-`bind_udp_sockets` създава един UDP socket и връща `UDP_WORKERS` clone-а на същия socket. Следователно worker-ите са конкурентни Tokio tasks, но не са отделни sockets със собствена receive queue. `SO_REUSEPORT` се поддържа от socket helper на Unix, но текущият startup път не го активира.
+`Server::start` създава един UDP socket, който `UDP_WORKERS` на брой worker-и споделят. Следователно worker-ите са конкурентни Tokio tasks, но не са отделни sockets със собствена receive queue. Socket-ите се bind-ват ексклузивно, без `SO_REUSEADDR` и `SO_REUSEPORT`: втора инстанция на същия порт получава грешка, вместо тихо да поеме трафика.
 
 ### 5.2 Спиране
 
@@ -293,19 +293,19 @@ flowchart TD
 
 Binding Request не изисква TURN credentials и не създава allocation. Сървърът използва source address от `recv_from`, създава XOR-MAPPED-ADDRESS и изпраща Binding Success със FINGERPRINT.
 
-`handle_datagram` в [src/transport/udp.rs](../src/transport/udp.rs) отговаря директно от транспортния worker; този път не преминава през registry или allocation actor.
+`classify` в [src/transport/classify.rs](../src/transport/classify.rs) отговаря директно от транспортния worker; този път не преминава през registry или allocation actor.
 
 ### 7.2 TURN authentication и Allocate
 
 1. Клиентът изпраща Allocate без валидни credentials или nonce и получава 401/438 с REALM и свеж NONCE.
 2. Клиентът подава USERNAME, REALM, NONCE и MESSAGE-INTEGRITY.
-3. `HmacAuth` проверява nonce, realm, expiry и HMAC password алгоритмите в конфигурацията.
-4. За Allocate `ControlCtx` проверява, че `REQUESTED-TRANSPORT` е UDP, код 17.
+3. `Authenticator` проверява nonce, realm, expiry и HMAC password алгоритмите в конфигурацията.
+4. За Allocate `control` проверява, че `REQUESTED-TRANSPORT` е UDP, код 17.
 5. Registry проверява дали client address вече има allocation, глобалната квота, user квотата и наличния relay port.
 6. Registry bind-ва relay socket, създава bounded command channel и allocation actor, регистрира route и увеличава броячите.
 7. Control handler изпраща подписан успех с XOR-RELAYED-ADDRESS, LIFETIME и XOR-MAPPED-ADDRESS.
 
-Текущата имплементация няма response cache за STUN transaction ID. Повторен Allocate след загубен отговор може да бъде разгледан като втори Allocate и да получи 437.
+Повторен Allocate със същия transaction ID от същия потребител е retransmission след загубен отговор: registry връща същия relay адрес и оставащия lifetime. Всеки друг Allocate от същия client address получава 437.
 
 <!-- mermaid-checked: every participant uses `participant Id as "Label"`, no \n in aliases/messages/notes, every alt/opt/loop closed by end, no `:` inside any alias -->
 ```mermaid
@@ -418,9 +418,9 @@ sequenceDiagram
 
 Проверяването следва следния ред:
 
-1. Нормализира IPv4-mapped IPv6 адрес към IPv4.
+1. Нормализира IPv4-mapped IPv6 адрес към IPv4; за NAT64 и 6to4 проверява и вградения IPv4 адрес.
 2. Ако адресът попада в `ALLOWED_PEER_IPS`, разрешава го.
-3. Ако `ALLOW_PRIVATE_PEERS=false`, блокира loopback, private, link-local, unspecified, multicast и broadcast диапазоните, както и IPv6 ULA.
+3. Ако `ALLOW_PRIVATE_PEERS=false`, блокира специалните диапазони от `policy/special_ranges.rs` (loopback, private, CGNAT, link-local, reserved, multicast, IPv6 ULA и други).
 4. Проверява `DENIED_PEER_IPS`; съвпадение блокира адреса.
 5. В противен случай peer IP е разрешен.
 
@@ -459,50 +459,44 @@ Attribute values са `Bytes` slices от входния `Bytes`. При вхо�
 | Функция | Модул | Поведение |
 |---|---|---|
 | `main` | `main.rs` | Избира server mode, `mint-credentials` или `loadtest` |
-| `app::run` | `app.rs` | Инициализация, bind, actor wiring, worker startup и shutdown orchestration |
-| `bind_udp_sockets` | `app.rs` | Bind-ва един socket и връща clones за receive workers |
-| `await_servers` | `app.rs` | Проверява worker task errors/panics и избира exit code |
-| `Config::from_env`, `from_lookup`, `validate` | `config.rs` | Чете и валидира среда; `from_lookup` прави конфигурацията тестируема |
-| `HmacAuth::issue_credentials` | `auth/hmac_auth.rs` | Издава username и password за expiry |
-| `HmacAuth::authenticate`, `authenticate_session` | `auth/hmac_auth.rs` | Проверяват credentials; session вариантът проверява owner и grace |
-| `HmacAuth::check_nonce` | `auth/hmac_auth.rs` | Проверява timestamp и nonce HMAC |
-| `verify_integrity` | `auth/hmac_auth.rs` | Валидира MESSAGE-INTEGRITY |
-| `PeerPolicy::check` | `auth/policy.rs` | Нормализира и оценява peer IP спрямо allow/deny правилата |
-| `handle_datagram` | `transport/udp.rs` | Класифицира един вече приет datagram |
-| `Transport::run` | `transport/udp.rs` | Receive loop, oversize guard, counters, dispatch и worker shutdown |
-| `ControlCtx::check_peer` | `transport/control.rs` | Прилага peer policy и записва policy metrics/events |
-| `handle_request` | `transport/control.rs` | Authentication, избира control handler, encode-ва и изпраща отговора |
-| `allocate` | `transport/control.rs` | Валидира requested transport/lifetime и вика registry |
-| `refresh` | `transport/control.rs` | Намира allocation и изпраща Refresh command с oneshot reply |
-| `create_permission` | `transport/control.rs` | Decode-ва peer IP-ове, проверява policy и добавя permissions |
-| `channel_bind` | `transport/control.rs` | Валидира channel/peer и изпраща ChannelBind command |
-| `handle_send_indication` | `transport/control.rs` | Бърз client-to-peer Send indication path |
-| `handle_channel_data` | `transport/control.rs` | Бърз ChannelData route lookup и bounded enqueue |
-| `RegistryHandle::lookup` | `registry/mod.rs` | Чете `DashMap` route index |
-| `RegistryHandle::allocate` | `registry/mod.rs` | Изпраща registry command и чака oneshot резултат |
-| `RegistryActor::allocate` | `registry/mod.rs` | Admission, socket bind, actor spawn, route/quota updates |
-| `RegistryActor::bind_relay_socket` | `registry/mod.rs` | Round-robin scan и bind на свободен relay port |
-| `RegistryActor::on_event` | `registry/mod.rs` | Премахва route, освобождава port и коригира quota при close |
-| `Actor::event_loop`, `on_cmd` | `allocation/mod.rs` | Изчакват lifetime, control/data commands и peer packets |
-| `Actor::add_permission`, `bind_channel` | `allocation/mod.rs` | Поддържат permission и channel maps |
-| `Actor::send_to_peer`, `on_peer_packet` | `allocation/mod.rs` | Проверяват permission, изпращат и капсулират peer payload |
-| `StunMessage::parse`, `encode_inner` | `protocol/stun.rs` | Декодиране и сериализация на STUN messages |
-| `integrity_parts`, `encode_xor_address`, `decode_xor_address` | `protocol/stun.rs` | Извличане на MI материал и address encoding |
-| `parse_channel_data`, `encode_channel_data` | `protocol/turn.rs` | ChannelData framing и bounds checks |
-| `Telemetry::emit`, `Metrics::render_prometheus` | `telemetry/mod.rs` | Неблокиращо event emit и Prometheus exposition |
-| `telemetry::http::serve`, `handle` | `telemetry/http.rs` | Ограничени HTTP metrics/health endpoints |
-| `loadtest::run_with`, `run_client`, `Report::print` | `loadtest.rs` | Клиенти, UDP echo peer и RTT/loss статистика |
+| `app::run` | `app/mod.rs` | Logging, конфигурация, старт, изчакване на сигнал |
+| `Server::start`, `stop` | `app/server.rs` | Пускат и спират task-овете; panic в worker дава грешен изход код |
+| `Config::from_env`, `from_lookup` | `config/mod.rs` | Четат средата; `from_lookup` прави конфигурацията тестируема |
+| `Config::validate` | `config/validate.rs` | Лимити и правила между полетата |
+| `CredentialIssuer::issue` | `auth/credentials.rs` | Издава username и password за expiry |
+| `Authenticator::authenticate`, `authenticate_owner` | `auth/authenticator.rs` | Проверяват credentials; вторият проверява собственик и grace |
+| `NonceIssuer::is_valid` | `auth/nonce.rs` | Проверява timestamp и nonce HMAC |
+| `verify_integrity` | `protocol/stun/integrity.rs` | Валидира MESSAGE-INTEGRITY |
+| `PeerPolicy::check` | `policy/mod.rs` | Оценява peer IP спрямо allow/deny правилата |
+| `classify` | `transport/classify.rs` | Класифицира един приет datagram |
+| `Listener::run`, `on_datagram` | `transport/listener.rs` | Receive loop, oversize guard, counters и dispatch |
+| `Listener::on_send_indication`, `on_channel_data` | `transport/listener.rs` | Бързият път от клиент към peer |
+| `ControlContext::check_peer` | `control/context.rs` | Прилага peer policy и записва policy metrics/events |
+| `handle_request` | `control/mod.rs` | Автентикира, избира handler и връща отговора |
+| `handle` | `control/allocate.rs`, `refresh.rs`, `create_permission.rs`, `channel_bind.rs` | По един handler за всеки TURN метод |
+| `RegistryHandle::lookup`, `allocate` | `registry/mod.rs` | Route lookup и заявка за allocation |
+| `RegistryActor::allocate`, `open`, `on_closed` | `registry/actor.rs` | Admission, регистриране и освобождаване |
+| `Record::replay` | `registry/record.rs` | Отговор на повторен Allocate |
+| `PortPool::bind` | `registry/port_pool.rs` | Round-robin избор и bind на свободен relay port |
+| `Actor::run`, `handle` | `allocation/actor.rs` | Изчакват lifetime, команди и peer packets |
+| `Actor::relay_to_peer`, `relay_to_client` | `allocation/actor.rs` | Проверяват permission и препращат payload |
+| `StunMessage::parse` | `protocol/stun/parse.rs` | Декодиране; игнорира неподписани атрибути |
+| `StunMessage::encode` | `protocol/stun/encode.rs` | Сериализация |
+| `parse_channel_data`, `encode_channel_data` | `protocol/turn/channel_data.rs` | ChannelData framing и bounds checks |
+| `Telemetry::emit` | `telemetry/mod.rs` | Неблокиращ event emit |
+| `Metrics::render_prometheus` | `telemetry/prometheus.rs` | Prometheus exposition |
+| `loadtest::run` | `loadtest/mod.rs` | Клиенти, UDP echo peer и RTT/loss статистика |
 
 ## 10. Типове и съобщения между задачите
 
 | Тип | Полета/поведение | Комуникационна цел |
 |---|---|---|
-| `AllocationHandle` | ID, `mpsc::Sender<AllocationCmd>`, owner user ID | Cloneable reference за route lookup и control handlers |
-| `AllocationCmd` | Refresh, CreatePermission, ChannelBind, SendToPeer, SendOnChannel, Shutdown | Registry/transport/control към allocation actor |
-| `RegistryCmd` | Allocate, ShutdownAll | `RegistryHandle` към registry actor |
-| `RegistryEvent` | AllocationClosed | Allocation actor към registry actor |
+| `AllocationHandle` | ID, owner user ID и методи за всяка операция | Cloneable reference за route lookup и control handlers |
+| `allocation` `Command` | Refresh, CreatePermission, BindChannel, SendToPeer, SendOnChannel, Shutdown | `AllocationHandle` към allocation actor |
+| `registry` `Command` | Allocate, ShutdownAll | `RegistryHandle` към registry actor |
+| `AllocationClosed` | ID и препратени байтове | Allocation actor към registry actor |
 | `TelemetryEvent` | AllocationOpened, AllocationClosed, PolicyBlocked | Lifecycle and policy logging |
-| `Outcome` | Reply, Turn, ChannelData, Drop | Datagram classifier към receive loop |
+| `Datagram` | Reply, Request, SendIndication, ChannelData, Drop | Datagram classifier към receive loop |
 | `TurnError` | Protocol/domain error variants | Mapping към STUN/TURN error codes |
 | `CodecError` | Header, length, attribute, fingerprint, address errors | Parser/codec errors |
 | `ConfigError` | Invalid key/value/reason | Startup configuration errors |
@@ -577,11 +571,11 @@ Metrics HTTP endpoint няма authentication и трябва да е bind-на�
 
 | Зона | Файлове |
 |---|---|
-| Startup и CLI | [src/main.rs](../src/main.rs), [src/app.rs](../src/app.rs), [src/cli.rs](../src/cli.rs) |
-| Configuration и errors | [src/config.rs](../src/config.rs), [src/error.rs](../src/error.rs) |
-| STUN/TURN protocol | [src/protocol/stun.rs](../src/protocol/stun.rs), [src/protocol/turn.rs](../src/protocol/turn.rs) |
-| Authentication и peer policy | [src/auth/hmac_auth.rs](../src/auth/hmac_auth.rs), [src/auth/policy.rs](../src/auth/policy.rs) |
-| UDP transport и control | [src/transport/udp.rs](../src/transport/udp.rs), [src/transport/control.rs](../src/transport/control.rs), [src/transport/socket.rs](../src/transport/socket.rs) |
-| Registry и allocation | [src/registry/mod.rs](../src/registry/mod.rs), [src/allocation/mod.rs](../src/allocation/mod.rs), [src/types.rs](../src/types.rs) |
-| Telemetry и loadtest | [src/telemetry/mod.rs](../src/telemetry/mod.rs), [src/telemetry/http.rs](../src/telemetry/http.rs), [src/loadtest.rs](../src/loadtest.rs) |
-| E2E сценарии | [src/e2e.rs](../src/e2e.rs) |
+| Startup и CLI | [src/main.rs](../src/main.rs), [src/app/](../src/app/), [src/cli/](../src/cli/) |
+| Configuration и errors | [src/config/](../src/config/), [src/error.rs](../src/error.rs) |
+| STUN/TURN protocol | [src/protocol/stun/](../src/protocol/stun/), [src/protocol/turn/](../src/protocol/turn/) |
+| Authentication и peer policy | [src/auth/](../src/auth/), [src/policy/](../src/policy/) |
+| UDP transport и control | [src/udp.rs](../src/udp.rs), [src/transport/](../src/transport/), [src/control/](../src/control/) |
+| Registry и allocation | [src/registry/](../src/registry/), [src/allocation/](../src/allocation/) |
+| Telemetry и loadtest | [src/telemetry/](../src/telemetry/), [src/loadtest/](../src/loadtest/) |
+| E2E сценарии | [src/e2e/](../src/e2e/) |

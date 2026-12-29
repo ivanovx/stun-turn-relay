@@ -1,3 +1,6 @@
-pub mod control;
-pub mod socket;
-pub mod udp;
+//! Client-facing transport: datagram classification and the receive loop.
+
+mod classify;
+mod listener;
+
+pub use listener::Listener;

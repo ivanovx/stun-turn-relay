@@ -16,7 +16,7 @@ UDP не гарантира, че пакетът ще пристигне до п
 - Ограничете кеша по памет и време на живот.
 - Добавете тест, който повтаря една и съща заявка и проверява, че отговорът е същият и не се създава втори allocation.
 
-Свързани места: [src/transport/control.rs](./src/transport/control.rs), [src/transport/udp.rs](./src/transport/udp.rs), [src/protocol/stun.rs](./src/protocol/stun.rs).
+Свързани места: [src/control/mod.rs](./src/control/mod.rs), [src/transport/listener.rs](./src/transport/listener.rs), [src/protocol/stun/mod.rs](./src/protocol/stun/mod.rs).
 
 ### 2. Опашки с ограничение по латентност
 
@@ -27,7 +27,7 @@ UDP не гарантира, че пакетът ще пристигне до п
 - Отделете control командите от media опашката или им осигурете приоритет, така че `Refresh`, `ChannelBind` и shutdown да не чакат зад дълга опашка от медийни пакети.
 - Запазете необходимия ред на control операциите спрямо media пакетите.
 
-Свързани места: [src/registry/mod.rs](./src/registry/mod.rs), [src/allocation/mod.rs](./src/allocation/mod.rs), [src/transport/control.rs](./src/transport/control.rs), конфигурацията `CHANNEL_CAP` в [src/config.rs](./src/config.rs).
+Свързани места: [src/registry/mod.rs](./src/registry/mod.rs), [src/allocation/mod.rs](./src/allocation/mod.rs), [src/control/mod.rs](./src/control/mod.rs), конфигурацията `CHANNEL_CAP` в [src/config/mod.rs](./src/config/mod.rs).
 
 ### 3. Точни метрики за загуби и грешки
 
@@ -36,7 +36,7 @@ UDP не гарантира, че пакетът ще пристигне до п
 - Следете дълбочина и high-water mark на опашките, processing latency и kernel socket drops.
 - Разграничете локално изхвърлените пакети от пакети, които вероятно са изгубени извън процеса.
 
-Свързани места: [src/telemetry/mod.rs](./src/telemetry/mod.rs), [src/transport/control.rs](./src/transport/control.rs), [src/transport/udp.rs](./src/transport/udp.rs), [src/allocation/mod.rs](./src/allocation/mod.rs).
+Свързани места: [src/telemetry/mod.rs](./src/telemetry/mod.rs), [src/control/mod.rs](./src/control/mod.rs), [src/transport/listener.rs](./src/transport/listener.rs), [src/allocation/mod.rs](./src/allocation/mod.rs).
 
 ### 4. Надеждност на приложни данни
 
@@ -60,7 +60,7 @@ UDP не гарантира, че пакетът ще пристигне до п
 - Измерете packet loss при реалния MTU и избягвайте IP fragmentation.
 - Не увеличавайте максималния размер на датаграмата без проверка на мрежовия път.
 
-Свързано място: [src/transport/socket.rs](./src/transport/socket.rs).
+Свързано място: [src/udp.rs](./src/udp.rs).
 
 ## Предложен ред на изпълнение
 

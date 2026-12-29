@@ -50,41 +50,38 @@ async fn handle(mut stream: TcpStream, metrics: Arc<Metrics>) {
         Ok(Ok(n)) if n > 0 => n,
         _ => return,
     };
-    let request = String::from_utf8_lossy(&buf[..n]);
-    let first_line = request.lines().next().unwrap_or("");
-    let parts: Vec<&str> = first_line.split_whitespace().collect();
+    let response = respond(&String::from_utf8_lossy(&buf[..n]), &metrics);
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
 
-    let (status, content_type, body) = match parts.as_slice() {
-        ["GET", path, ..] if path.split('?').next() == Some("/metrics") => (
-            "200 OK",
-            "text/plain; version=0.0.4; charset=utf-8",
-            metrics.render_prometheus(),
-        ),
-        ["GET", "/healthz", ..] => ("200 OK", "text/plain; charset=utf-8", "ok\n".to_string()),
-        ["GET", ..] => (
-            "404 Not Found",
-            "text/plain; charset=utf-8",
-            "not found\n".to_string(),
-        ),
+fn respond(request: &str, metrics: &Metrics) -> String {
+    const TEXT: &str = "text/plain; charset=utf-8";
+    const PROMETHEUS: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+    let mut request_line = request.lines().next().unwrap_or("").split_whitespace();
+    let method = request_line.next();
+    let path = request_line.next().and_then(|p| p.split('?').next());
+
+    let (status, content_type, body) = match (method, path) {
+        (Some("GET"), Some("/metrics")) => ("200 OK", PROMETHEUS, metrics.render_prometheus()),
+        (Some("GET"), Some("/healthz")) => ("200 OK", TEXT, "ok\n".to_string()),
+        (Some("GET"), _) => ("404 Not Found", TEXT, "not found\n".to_string()),
         _ => (
             "405 Method Not Allowed",
-            "text/plain; charset=utf-8",
+            TEXT,
             "method not allowed\n".to_string(),
         ),
     };
-
-    let response = format!(
+    format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    );
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.shutdown().await;
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     async fn get(addr: std::net::SocketAddr, request: &str) -> String {
         let mut s = TcpStream::connect(addr).await.unwrap();
@@ -102,7 +99,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let metrics = Arc::new(Metrics::default());
-        metrics.active_allocations.store(7, Ordering::Relaxed);
+        metrics.active_allocations.add(7);
         let (tx, rx) = watch::channel(false);
         tokio::spawn(serve(listener, metrics, rx));
 

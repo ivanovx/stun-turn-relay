@@ -66,15 +66,14 @@ docker run --rm --network coturn-bench-optimized `
 The main and relay UDP sockets use 4 MB receive and send buffers:
 
 ```rust
-pub const UDP_RECEIVE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 ```
 
-The socket setup is implemented in `src/transport/socket.rs` and uses `socket2` to configure:
+The socket setup is implemented in `src/udp.rs` and uses `socket2` to configure:
 
 - Receive buffer: 4 MB
 - Send buffer: 4 MB
 - Non-blocking mode
-- UDP socket reuse
 
 ### Concurrent UDP Receiving
 

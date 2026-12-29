@@ -10,7 +10,7 @@
 | `AUTH_HMAC_ALGO` | `sha256` | `sha1` (coturn), `sha256` или `sha1,sha256` |
 | `CREDENTIAL_GRACE_SECS` | `3600` | Колко след изтичане credentials важат за съществуващ allocation (0 до 86400) |
 | `REALM` | `relay` | TURN realm |
-| `LISTEN_ADDR` | `0.0.0.0:3478` | Входен UDP сокет |
+| `LISTEN_ADDR` | `0.0.0.0:3478` | Входен UDP сокет; портът трябва да е извън релейния диапазон |
 | `EXTERNAL_IP` | IP от `LISTEN_ADDR` | Адрес, достижим от peer-ите, влиза във всеки XOR-RELAYED-ADDRESS |
 | `RELAY_MIN_PORT`, `RELAY_MAX_PORT` | `49152`, `49352` | Релеен порт-диапазон (един порт на allocation); минимум 1024 |
 | `MAX_ALLOCATIONS` | `2000` | Глобален лимит (реално най-много размера на порт-диапазона) |
@@ -121,36 +121,17 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 
 ## 5.8 Тестове
 
-Общо **61 теста**: 53 модулни и 8 end-to-end. Пускат се с `cargo test`.
-
-```mermaid
-flowchart TB
-    subgraph U["Модулни тестове, 53"]
-        U1["protocol::stun, 9<br/>кодек, XOR адреси (RFC 5769),<br/>FINGERPRINT, лош вход"]
-        U2["protocol::turn, 6<br/>lifetime, error code,<br/>канали, ChannelData"]
-        U3["auth::hmac_auth, 13<br/>nonce, HMAC вектори (RFC 2202, 4231),<br/>sha1/sha256, grace, собственик"]
-        U4["auth::policy, 8<br/>вградени забрани, диапазони, allow и deny"]
-        U5["config, 10<br/>стойности, валидация, диапазони, алгоритми"]
-        U6["transport::udp, 5<br/>класификация на датаграми"]
-        U7["telemetry, 2<br/>Prometheus формат, HTTP endpoint"]
-    end
-    subgraph E["End-to-end през loopback, 8"]
-        E1["full_relay_flow"]
-        E2["quotas_and_validation"]
-        E3["authentication_failures"]
-        E4["forbidden_peers_are_rejected"]
-        E5["hmac_algorithm_compatibility"]
-        E6["expired_credentials_session_grace_and_ownership"]
-        E7["configurable_peer_ranges"]
-        E8["loadtest_smoke"]
-    end
-    U --> E
-```
+Общо **70 теста**: 57 модулни и 13 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
 
 | End-to-end тест | Какво доказва |
 |-----------------|---------------|
-| `full_relay_flow` | Binding, 401 с challenge, Allocate с подписан отговор, 437 при повторение, permission, Send и Data indication, ChannelBind (и конфликти), ChannelData в двете посоки, Refresh (лимит 600, затваряне), повторен Allocate |
-| `quotas_and_validation` | 486 на потребител, 508 глобално, 437 без allocation, 400 при не-UDP транспорт |
+| `binding_returns_reflexive_address` | STUN Binding без credentials |
+| `full_relay_flow` | 401 с challenge, Allocate с подписан отговор, 437 при повторение, permission, Send и Data indication, ChannelBind (и конфликти), ChannelData в двете посоки, Refresh (лимит 600, затваряне), повторен Allocate |
+| `quotas` | 486 на потребител, 508 глобално |
+| `requests_without_allocation_are_a_mismatch` | 437 без allocation |
+| `only_udp_transport_is_offered` | 400 при не-UDP транспорт |
+| `retransmitted_allocate_gets_the_same_answer` | Повторен Allocate не дава 437 и не създава втори allocation |
+| `unsigned_peer_address_is_not_trusted` | Атрибут след MESSAGE-INTEGRITY се игнорира |
 | `authentication_failures` | Фалшив secret, изтекли credentials, лош и остарял nonce |
 | `forbidden_peers_are_rejected` | 403 за loopback, private и link-local; публични адреси минават |
 | `hmac_algorithm_compatibility` | `sha1` приема SHA-1 и отказва SHA-256; режимът `sha1,sha256` приема и двата |
@@ -171,10 +152,8 @@ flowchart TB
 | Без копиране при приемане (вместо `copy_from_slice`) | По-малко алокации на пакет | Нужна е промяна на цикъла и жизнения цикъл на буферите |
 | Директно кодиране на Data indication (без `StunMessage`) | По-малко копия на peer към клиент | Малка промяна, но повече ръчен код |
 | Ограничаване на скоростта на неавтентикирани заявки | Защита от amplification | Нужна политика за лимитите |
-| Кеш на отговорите за retransmit | Идемпотентен Allocate и Refresh | Памет за транзакциите; нужен срок |
 | IPv6 релеене и двойно семейство | Покритие на IPv6 мрежи | Средна сложност |
 | Bandwidth квота на allocation | Защита на честотната лента | Нужно е броене на байтове на интервал |
-| Преместване на `message_integrity` в отделен крипто модул | По-чиста архитектура (няма цикъл protocol и auth) | Само рефакторинг |
 | TURN-over-TCP/TLS | Покритие на ограничени мрежи | Голяма задача; виж [6.4](06-coturn-migration.md#64-точка-2-turn-over-tcp) |
 
 ## 5.10 Контролен списък преди продукция

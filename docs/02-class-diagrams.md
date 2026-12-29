@@ -34,7 +34,7 @@ classDiagram
     class StunModule {
         <<module>>
         +looks_like_stun(buf) bool
-        +integrity_parts(raw) Option
+        +verify_integrity(key, raw) bool
         +encode_xor_address(addr, txn) Bytes
         +decode_xor_address(value, txn) Result
     }
@@ -47,7 +47,7 @@ classDiagram
         +is_channel_data(buf) bool
         +parse_channel_data(data) Result
         +encode_channel_data(channel, payload) Bytes
-        +error_code(err) tuple
+        +data_indication(peer, txn, data) Bytes
         +error_response(method, txn, err) Bytes
         +error_response_with(method, txn, err, extra) Bytes
     }
@@ -76,244 +76,213 @@ classDiagram
 | `Attribute.value` | `Bytes`: при `parse` е срез на входния datagram (без копиране) |
 | `encode_with_integrity` | Добавя MESSAGE-INTEGRITY (HMAC-SHA1) преди незадължителния FINGERPRINT |
 
-## 2.2 Транспорт, контрол и registry (`transport`, `registry`)
+## 2.2 Транспорт, контрол и registry (`transport`, `control`, `registry`)
 
 ```mermaid
 classDiagram
     direction LR
-    class Transport {
-        -ControlCtx ctx
+    class Listener {
         -UdpSocket socket
-        -RegistryHandle registry
-        -Metrics metrics
+        -ControlContext ctx
         -Semaphore control_slots
-        +new(ctx) Transport
-        +run(shutdown) Result
+        +new(socket, ctx, control_pool) Listener
+        +run(shutdown)
     }
-    class Outcome {
+    class Datagram {
         <<enumeration>>
         Reply
-        Turn
+        Request
+        SendIndication
         ChannelData
         Drop
     }
-    class ControlCtx {
-        +UdpSocket socket
+    class ControlContext {
         +RegistryHandle registry
         +Telemetry telemetry
-        +HmacAuth auth
-        +u32 default_lifetime_secs
-        +PeerPolicy peer_policy
-        +new(cfg, socket, registry, telemetry) ControlCtx
+        -Authenticator auth
+        -u32 default_lifetime_secs
+        -PeerPolicy peer_policy
+        +new(cfg, registry, telemetry) ControlContext
         -check_peer(client_addr, ip) Result
     }
     class ControlModule {
         <<module>>
-        +handle_request(ctx, msg, raw, src)
-        +handle_send_indication(registry, metrics, msg, src)
-        +handle_channel_data(registry, metrics, channel, payload, src)
+        +handle_request(ctx, msg, raw, src) Bytes
     }
     class RegistryHandle {
         -Sender tx
         -DashMap routes
         +lookup(client_addr) Option
-        +allocate(client_addr, user_id, lifetime) Result
+        +allocate(request) Result
         +shutdown_all()
     }
-    class RegistryActor {
-        -RegistryConfig cfg
-        -Receiver cmd_rx
-        -Receiver event_rx
-        -DashMap routes
-        -HashMap allocs
-        -HashMap per_user
-        -HashSet in_use_ports
-        -u16 next_port
-        -u64 next_id
-        +run()
-        -allocate(client_addr, username, requested) Result
-        -bind_relay_socket() Option
-        -on_event(event)
-        -shutdown_all()
-    }
-    class AllocRecord {
+    class AllocateRequest {
         +SocketAddr client_addr
-        +String username
-        +u16 port
-        +AllocationHandle handle
-    }
-    class AllocationHandle {
-        +AllocationId id
-        +Sender tx
-        +Arc user_id
+        +String user_id
+        +bytes12 transaction_id
+        +u32 lifetime_secs
     }
     class AllocationInfo {
-        +AllocationId id
         +SocketAddr relayed_addr
         +u32 lifetime_secs
     }
-    Transport o-- ControlCtx
-    Transport ..> Outcome : handle_datagram
-    Transport ..> ControlModule : spawn / вика
-    ControlModule ..> ControlCtx
-    ControlCtx --> RegistryHandle
-    ControlCtx --> HmacAuth
-    ControlCtx --> PeerPolicy
-    ControlCtx --> Telemetry
-    RegistryHandle ..> RegistryActor : RegistryCmd през mpsc
+    class RegistryActor {
+        -DashMap routes
+        -PortPool ports
+        -Quotas quotas
+        -HashMap allocations
+        -u64 next_id
+        +run(commands)
+        -allocate(request) Result
+        -open(request, relayed, port) AllocationInfo
+        -on_closed(closed)
+        -shutdown_all()
+    }
+    class PortPool {
+        +bind() Option
+        +release(port)
+    }
+    class Quotas {
+        +check(user_id) Result
+        +opened(user_id)
+        +closed(user_id)
+    }
+    class Record {
+        +AllocationHandle handle
+        +SocketAddr client_addr
+        +SocketAddr relayed_addr
+        +bytes12 transaction_id
+        +Instant expires_at
+        +replay(request) Result
+    }
+    Listener o-- ControlContext
+    Listener ..> Datagram : classify
+    Listener ..> ControlModule : task за всяка заявка
+    ControlModule ..> ControlContext
+    ControlContext --> RegistryHandle
+    ControlContext --> Authenticator
+    ControlContext --> PeerPolicy
+    ControlContext --> Telemetry
+    RegistryHandle ..> RegistryActor : Command през mpsc
     RegistryHandle o-- AllocationHandle : routes
-    RegistryActor "1" *-- "0..*" AllocRecord
-    AllocRecord --> AllocationHandle
+    RegistryHandle ..> AllocateRequest
+    RegistryActor *-- PortPool
+    RegistryActor *-- Quotas
+    RegistryActor "1" *-- "0..*" Record
+    Record --> AllocationHandle
     RegistryActor ..> AllocationInfo : връща
 ```
 
-| Поле | Значение |
+| Тип | Значение |
 |------|----------|
-| `routes` | Общ `Arc<DashMap>` от клиентски адрес към `AllocationHandle`; пише го `RegistryActor`, четат го `Transport` и `control` |
-| `allocs` | `HashMap` от `AllocationId` към `AllocRecord` (собственост на registry) |
-| `per_user` | `HashMap` от `user_id` към брой активни allocation-и (квота) |
-| `in_use_ports` | `HashSet` от заети релейни портове |
-| `AllocationHandle.user_id` | Собственикът на allocation-а; ползва се за проверка на `Refresh`/`CreatePermission`/`ChannelBind` |
+| `routes` | Общ `Arc<DashMap>` от клиентски адрес към `AllocationHandle`; пише го `RegistryActor`, четат го `transport` и `control` |
+| `Record` | Какво помни registry за жив allocation; `replay` отговаря на повторен (retransmit) `Allocate` |
+| `Quotas` | Глобален лимит и брой активни allocation-и по `user_id` |
+| `PortPool` | Заети релейни портове и round-robin избор на следващия |
 
-## 2.3 Allocation actor (`allocation`)
+`control` има по един файл за всеки TURN метод: `allocate`, `refresh`, `create_permission` и `channel_bind`.
+
+## 2.3 Allocation (`allocation`)
 
 ```mermaid
 classDiagram
     direction LR
-    class AllocationParams {
-        +AllocationId id
-        +SocketAddr client_addr
-        +String username
-        +UdpSocket relayed
-        +UdpSocket main_socket
-        +u32 lifetime_secs
-        +Receiver cmd_rx
-        +Sender events
-        +Metrics metrics
-    }
-    class AllocationActor {
-        -AllocationId id
-        -SocketAddr client_addr
-        -UdpSocket relayed
-        -UdpSocket main_socket
-        -Receiver cmd_rx
-        -Instant expires_at
-        -HashMap permissions
-        -HashMap channels
-        -HashMap peer_channels
-        -u64 bytes_relayed
-        -u32 seq
-        +event_loop()
-        -on_cmd(cmd) bool
-        -add_permission(ip) Result
-        -bind_channel(channel, peer) Result
-        -peer_for_channel(channel) Option
-        -channel_for_peer(peer) Option
-        -permitted(ip) bool
-        -send_to_peer(peer, payload)
-        -on_peer_packet(data, from)
-    }
-    class AllocationModule {
-        <<module>>
-        +run(params)
-        +PERMISSION_LIFETIME 300s
-        +CHANNEL_LIFETIME 600s
-    }
     class AllocationHandle {
         +AllocationId id
-        +Sender tx
         +Arc user_id
+        -Sender tx
+        +refresh(lifetime_secs) Result
+        +create_permission(peer) Result
+        +bind_channel(channel, peer) Result
+        +send_to_peer(peer, payload) Result
+        +send_on_channel(channel, payload) Result
+        +shutdown()
     }
-    AllocationModule ..> AllocationParams : получава
-    AllocationModule ..> AllocationActor : създава и пуска
-    AllocationHandle ..> AllocationActor : AllocationCmd през mpsc
-    AllocationActor ..> RegistryActor : RegistryEvent AllocationClosed
+    class Actor {
+        -UdpSocket relayed
+        -UdpSocket main_socket
+        -Receiver commands
+        -Instant expires_at
+        -Permissions permissions
+        -Channels channels
+        -u64 bytes_relayed
+        +run() u64
+        -handle(command) ControlFlow
+        -relay_to_peer(peer, payload)
+        -relay_to_client(peer, data)
+    }
+    class Permissions {
+        +grant(ip) Result
+        +allows(ip) bool
+    }
+    class Channels {
+        +check_bind(channel, peer) Result
+        +bind(channel, peer)
+        +peer(channel) Option
+        +channel(peer) Option
+    }
+    class AllocationClosed {
+        +AllocationId id
+        +u64 bytes_relayed
+    }
+    AllocationHandle ..> Actor : Command през mpsc
+    Actor *-- Permissions
+    Actor *-- Channels
+    Actor ..> AllocationClosed : към RegistryActor
 ```
 
-| Поле на `AllocationActor` | Съдържание |
+`allocation::spawn(params)` пуска task-а и връща `AllocationHandle`. Останалият код говори с allocation-а само през методите на handle-а.
+
+| Тип | Съдържание |
 |---------------------------|------------|
-| `permissions` | `IpAddr` към момент на изтичане (до 256 записа) |
-| `channels` | номер на канал към (peer адрес, изтичане), до 128 записа |
-| `peer_channels` | обратен индекс: peer адрес към номер на канал |
-| `expires_at` | краен срок на allocation-а; `Refresh` го мести |
-| `seq` | брояч за уникален transaction id на Data indication |
+| `Permissions` | `IpAddr` към момент на изтичане (300 s, до 256 записа) |
+| `Channels` | Канал към peer и обратно (600 s, до 128 записа) |
+| `Actor.expires_at` | Краен срок на allocation-а; `Refresh` го мести |
 
-## 2.4 Съобщения между actor-ите (`types`)
+## 2.4 Съобщения между task-овете
 
-```mermaid
-classDiagram
-    direction LR
-    class AllocationCmd {
-        <<enumeration>>
-        Refresh
-        CreatePermission
-        ChannelBind
-        SendToPeer
-        SendOnChannel
-        Shutdown
-    }
-    class RegistryCmd {
-        <<enumeration>>
-        Allocate
-        ShutdownAll
-    }
-    class RegistryEvent {
-        <<enumeration>>
-        AllocationClosed
-    }
-    class TelemetryEvent {
-        <<enumeration>>
-        AllocationOpened
-        AllocationClosed
-        PolicyBlocked
-    }
-    class TurnError {
-        <<enumeration>>
-        BadRequest
-        Unauthorized
-        StaleNonce
-        AllocationMismatch
-        ForbiddenPeer
-        QuotaExceeded
-        InsufficientCapacity
-        InternalError
-    }
-    RegistryCmd ..> TurnError : отговор през oneshot
-    AllocationCmd ..> TurnError : отговор през oneshot
-```
+Типовете `Command` са частни за своя модул; отвън се вижда само съответният handle.
 
 | Съобщение | Полета | Отговор |
 |-----------|--------|---------|
-| `AllocationCmd::Refresh` | `lifetime_secs`, `reply` | `oneshot<u32>`: даденият lifetime; `0` затваря allocation-а |
-| `AllocationCmd::CreatePermission` | `peer_ip`, `reply` | `oneshot<Result>` |
-| `AllocationCmd::ChannelBind` | `channel`, `peer_addr`, `reply` | `oneshot<Result>` |
-| `AllocationCmd::SendToPeer` | `peer_addr`, `payload` | няма (`try_send`, при пълна опашка пакетът се пуска) |
-| `AllocationCmd::SendOnChannel` | `channel`, `payload` | няма |
-| `RegistryCmd::Allocate` | `client_addr`, `username` (user_id), `requested_lifetime_secs`, `reply` | `oneshot<Result<AllocationInfo>>` |
-| `RegistryCmd::ShutdownAll` | `reply` | `oneshot<()>` |
-| `RegistryEvent::AllocationClosed` | `allocation_id`, `client_addr`, `username`, `bytes_relayed` | няма |
+| `allocation` `Command::Refresh` | lifetime | `oneshot<u32>`: даденият lifetime; `0` затваря allocation-а |
+| `allocation` `Command::CreatePermission` | peer IP | `oneshot<Result>` |
+| `allocation` `Command::BindChannel` | канал, peer адрес | `oneshot<Result>` |
+| `allocation` `Command::SendToPeer` | peer адрес, payload | няма (`try_send`, при пълна опашка пакетът се пуска) |
+| `allocation` `Command::SendOnChannel` | канал, payload | няма |
+| `allocation` `Command::Shutdown` | няма | няма |
+| `registry` `Command::Allocate` | `AllocateRequest` | `oneshot<Result<AllocationInfo>>` |
+| `registry` `Command::ShutdownAll` | няма | `oneshot<()>` |
+| `AllocationClosed` | `id`, `bytes_relayed` | няма |
+| `TelemetryEvent` | `AllocationOpened`, `AllocationClosed`, `PolicyBlocked` | няма |
 
-## 2.5 Автентикация, политика, конфигурация и грешки (`auth`, `config`, `error`)
+## 2.5 Автентикация, политика, конфигурация и грешки (`auth`, `policy`, `config`, `error`)
 
 ```mermaid
 classDiagram
     direction LR
-    class HmacAuth {
-        -bytes secret
+    class Authenticator {
+        -CredentialIssuer issuer
+        -NonceIssuer nonces
         -String realm
         -List algos
         -u64 grace_secs
-        +new(secret, realm) HmacAuth
-        +with_algos(algos) HmacAuth
-        +with_grace_secs(secs) HmacAuth
-        +password_for(username) String
-        +password_for_algo(username, algo) String
-        +issue_credentials(user_id, expiry) tuple
-        +make_nonce(now) String
-        +check_nonce(nonce, now) bool
+        +new(secret, realm, algos, grace_secs) Authenticator
         +challenge(now) List
         +authenticate(msg, raw, now) Result
-        +authenticate_session(msg, raw, now, owner) Result
+        +authenticate_owner(msg, raw, now, owner) Result
+    }
+    class CredentialIssuer {
+        +issue(user_id, expiry, algo) tuple
+        +password_for(username, algo) String
+    }
+    class NonceIssuer {
+        +issue(now) String
+        +is_valid(nonce, now) bool
+    }
+    class ClientCredentials {
+        +bytes16 key
+        +sign_request(method, txn, attributes) Bytes
     }
     class HmacAlgo {
         <<enumeration>>
@@ -331,47 +300,37 @@ classDiagram
         +check(ip) Option
     }
     class IpRange {
-        <<enumeration>>
-        V4
-        V6
+        -IpAddr first
+        -IpAddr last
         +contains(ip) bool
     }
     class Config {
-        +SocketAddr listen_addr
-        +Option external_ip
-        +u16 relay_min_port
-        +u16 relay_max_port
-        +usize max_allocations
-        +usize max_allocations_per_user
-        +u32 allocation_lifetime_secs
-        +String auth_secret
-        +List auth_algos
-        +u64 credential_grace_secs
-        +String realm
-        +bool allow_private_peers
-        +List allowed_peer_ips
-        +List denied_peer_ips
-        +usize channel_cap
-        +Option metrics_addr
         +from_env() Result
         +from_lookup(get) Result
         +effective_max_allocations() usize
     }
-    class ConfigError {
-        <<enumeration>>
-        Invalid
+    class Secret {
+        +expose() str
     }
-    HmacAuth o-- HmacAlgo : приема
-    HmacAuth ..> Authenticated : връща
+    class ConfigError {
+        -str key
+        -String value
+        -String reason
+    }
+    Authenticator *-- CredentialIssuer
+    Authenticator *-- NonceIssuer
+    Authenticator o-- HmacAlgo : приема
+    Authenticator ..> Authenticated : връща
     PeerPolicy o-- IpRange : allowed и denied
+    Config o-- Secret
     Config o-- HmacAlgo
     Config o-- IpRange
     Config ..> ConfigError
-    Config ..> HmacAuth : ControlCtx я строи от Config
-    Config ..> PeerPolicy : ControlCtx я строи от Config
 ```
 
-`TurnError` и `CodecError` са в [2.1](#21-протоколен-слой-protocolstun-protocolturn) и [2.4](#24-съобщения-между-actor-ите-types). `Config` има ръчна `Debug` реализация, която скрива `auth_secret`.
+`ClientCredentials` е клиентската страна на механизма и се ползва от `loadtest` и end-to-end тестовете. `Secret` скрива стойността си в `Debug`, затова `Config` може да се записва в лога. Полетата на `Config` са описани в [5.1](05-operations-testing.md#51-конфигурация).
+
+`TurnError` (`error`) изброява причините за отказ; `protocol::turn` ги превръща в кодове, виж [4](04-protocol-security.md).
 
 ## 2.6 Telemetry (`telemetry`)
 
@@ -386,20 +345,26 @@ classDiagram
         +metrics() Metrics
     }
     class Metrics {
-        +AtomicUsize active_allocations
-        +AtomicU64 total_relayed_bytes
-        +AtomicU64 dropped_packets
-        +AtomicU64 dropped_events
-        +AtomicU64 allocations_total
-        +AtomicU64 auth_failures
-        +AtomicU64 policy_blocked
+        +Counter active_allocations
+        +Counter relayed_bytes
+        +Counter dropped_packets
+        +packet_received(bytes)
+        +packet_sent(bytes)
+        +packet_dropped(reason)
         +render_prometheus() String
+    }
+    class Counter {
+        +inc()
+        +dec()
+        +add(n)
+        +get() u64
     }
     class HttpModule {
         <<module>>
         +serve(listener, metrics, shutdown)
     }
     Telemetry "1" *-- "1" Metrics
+    Metrics *-- Counter
     HttpModule ..> Metrics : чете
     Telemetry ..> TelemetryEvent : приема
 ```
@@ -426,40 +391,42 @@ classDiagram
         +u32 clients_ok
         +u32 clients_failed
         +u64 sent
-        +u64 received
         +List rtts_us
+        +received() u64
         +print(params)
     }
-    class ClientResult {
+    class TrafficStats {
         +u64 sent
         +List rtts_us
     }
-    class Creds {
-        -String username
-        -bytes16 key
-        -String realm
-        -String nonce
-        +request(txn, method, attributes) Bytes
+    class Client {
+        -UdpSocket socket
+        -ClientCredentials credentials
+        +connect(index, params) Option
+        +allocate() Option
+        +bind_channel(peer) Option
+        +release()
     }
-    Params ..> Report : run_with връща
-    Report o-- ClientResult : обобщава
-    ClientResult ..> Creds : всеки клиент има свои
+    Params ..> Report : run връща
+    Report o-- TrafficStats : обобщава
+    Client ..> TrafficStats : traffic measure
 ```
 
 ## 2.8 Връзки между типовете (обобщено)
 
 ```mermaid
 flowchart LR
-    Config --> ControlCtx
+    Config --> ControlContext
     Config --> RegistryActor
-    ControlCtx --> HmacAuth
-    ControlCtx --> PeerPolicy
-    ControlCtx --> RegistryHandle
-    ControlCtx --> Telemetry
-    RegistryHandle -->|"RegistryCmd"| RegistryActor
-    RegistryActor -->|"spawn + AllocationParams"| AllocationActor
+    Listener --> ControlContext
+    ControlContext --> Authenticator
+    ControlContext --> PeerPolicy
+    ControlContext --> RegistryHandle
+    ControlContext --> Telemetry
+    RegistryHandle -->|"Command"| RegistryActor
+    RegistryActor -->|"allocation spawn"| Actor
     RegistryHandle -->|"routes: DashMap"| AllocationHandle
-    AllocationHandle -->|"AllocationCmd"| AllocationActor
-    AllocationActor -->|"RegistryEvent"| RegistryActor
+    AllocationHandle -->|"Command"| Actor
+    Actor -->|"AllocationClosed"| RegistryActor
     RegistryActor --> Telemetry
 ```

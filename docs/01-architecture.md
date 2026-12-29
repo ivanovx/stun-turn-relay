@@ -38,20 +38,20 @@ Backend-ът и релеят **не си говорят** по мрежата. �
 flowchart TB
     subgraph proc["Процес stun-turn-relay - един tokio runtime"]
         subgraph tr["transport"]
-            UDP["udp::Transport<br/>recv цикъл и demux"]
-            CTL["control::handle_request<br/>Allocate, Refresh,<br/>CreatePermission, ChannelBind"]
-            FAST["control::handle_send_indication<br/>control::handle_channel_data"]
+            UDP["Listener<br/>recv цикъл и classify"]
+            FAST["бърз път<br/>Send indication и ChannelData"]
         end
+        CTL["control::handle_request<br/>Allocate, Refresh,<br/>CreatePermission, ChannelBind"]
         subgraph pr["protocol"]
             STUN["stun<br/>кодек, XOR адреси, FINGERPRINT,<br/>MESSAGE-INTEGRITY"]
             TURN["turn<br/>константи, ChannelData,<br/>кодове за грешки"]
         end
         subgraph au["auth"]
-            HMAC["hmac_auth<br/>credentials, nonce, проверка на MI"]
-            POL["policy<br/>забранени peer IP-та"]
+            HMAC["Authenticator<br/>credentials и nonce"]
         end
+        POL["policy<br/>забранени peer IP-та"]
         REG["registry::RegistryActor<br/>допускане, квоти, порт-пул"]
-        ALLOC["allocation::AllocationActor<br/>един task на allocation"]
+        ALLOC["allocation::Actor<br/>един task на allocation"]
         subgraph te["telemetry"]
             TEL["Telemetry<br/>събития и атомни броячи"]
             HTTP["http::serve<br/>/metrics и /healthz"]
@@ -61,15 +61,15 @@ flowchart TB
 
     UDP --> STUN
     UDP --> TURN
-    UDP -- "Reply / Turn" --> CTL
+    UDP -- "Request" --> CTL
     UDP -- "ChannelData / Send" --> FAST
     CTL --> HMAC
     CTL --> POL
     CTL -- "Allocate" --> REG
-    CTL -- "AllocationCmd" --> ALLOC
-    FAST -- "AllocationCmd" --> ALLOC
+    CTL -- "Command" --> ALLOC
+    FAST -- "Command" --> ALLOC
     REG -- "spawn" --> ALLOC
-    ALLOC -- "RegistryEvent" --> REG
+    ALLOC -- "AllocationClosed" --> REG
     REG --> TEL
     CTL --> TEL
     HTTP --> TEL
@@ -81,44 +81,40 @@ flowchart TB
 
 | Модул | Отговорност | Състояние |
 |-------|-------------|-----------|
-| `transport::udp` | Чете сокета, класифицира датаграмите, праща бързите пътища директно | Без споделено състояние |
-| `transport::control` | Автентикира и изпълнява TURN заявки | Без състояние (`ControlCtx` е само за четене) |
+| `transport` | Чете сокета, класифицира датаграмите, праща бързите пътища директно | Без споделено състояние |
+| `control` | Автентикира и изпълнява TURN заявки, по един файл на метод | Без състояние (`ControlContext` е само за четене) |
 | `registry` | Лимити, порт-пул, жизнен цикъл на allocation-и | Притежава се от един actor |
 | `allocation` | Permissions, channels, lifetime, релеене | Притежава се от един actor на allocation |
-| `auth` | Credentials, nonce, MESSAGE-INTEGRITY, IP политика | Чисти функции + secret |
+| `auth` | Credentials и nonce | Чисти функции + secret |
+| `policy` | Кои peer IP-та са позволени | Чисти функции |
 | `telemetry` | Броячи и логове | Атомни стойности + bounded канал |
 
 ## 1.4 Зависимости между модулите
 
 ```mermaid
 flowchart LR
-    main --> config
-    main --> transport
-    main --> registry
-    main --> telemetry
-    main --> loadtest
-    transport --> protocol
-    transport --> auth
-    transport --> registry
-    transport --> telemetry
+    app --> transport
+    app --> registry
+    app --> telemetry
+    app --> config
+    cli --> loadtest
+    cli --> config
+    transport --> control
+    control --> registry
+    control --> auth
+    control --> policy
     registry --> allocation
-    registry --> config
-    registry --> telemetry
-    registry --> types
     allocation --> protocol
-    allocation --> types
-    allocation -. "MAX_DATAGRAM" .-> transport
-    protocol -. "message_integrity" .-> auth
+    allocation --> telemetry
+    allocation --> udp
     auth --> protocol
-    transport --> types
-    types --> error
+    config --> auth
+    config --> policy
+    loadtest --> auth
     protocol --> error
 ```
 
-Пунктирните стрелки са две известни неточности в слоевете (рефакторинг за по-късно, без промяна на поведението):
-
-1. `allocation` взема константата `MAX_DATAGRAM` от `transport::udp`;
-2. `protocol::stun` вика `auth::hmac_auth::message_integrity` при кодиране с MESSAGE-INTEGRITY, а `auth` ползва `protocol` - има цикъл между двата модула. Криптографската функция може да се премести в отделен модул.
+За четимост са пропуснати някои преки връзки към `protocol`, `telemetry`, `config`, `udp` и `error`. Между модулите няма цикли: `protocol`, `policy`, `telemetry` и `udp` не знаят нищо за останалите (освен `error`).
 
 ## 1.5 Модел на конкурентност
 
@@ -127,16 +123,16 @@ flowchart LR
 ```mermaid
 flowchart TB
     SOCK(("UDP сокет :3478"))
-    subgraph T1["task: Transport.run"]
+    subgraph T1["tasks: Listener.run, UDP_WORKERS на брой"]
         LOOP["recv_from цикъл"]
     end
     subgraph T2["tasks: control заявки, до CONTROL_POOL едновременно"]
         H["handle_request"]
     end
     subgraph T3["task: RegistryActor"]
-        RA["allocate, on_event, shutdown_all"]
+        RA["allocate, on_closed, shutdown_all"]
     end
-    subgraph T4["tasks: AllocationActor, по един на allocation"]
+    subgraph T4["tasks: allocation Actor, по един на allocation"]
         AA["select: lifetime таймер,<br/>команди, пакети от peer"]
     end
     subgraph T5["task: telemetry consumer"]
@@ -150,10 +146,10 @@ flowchart TB
     SOCK --> LOOP
     LOOP -- "spawn + Semaphore CONTROL_POOL, default 4096" --> H
     LOOP -- "try_send SendToPeer / SendOnChannel" --> AA
-    H -- "mpsc 256: RegistryCmd + oneshot" --> RA
+    H -- "mpsc 256: Command + oneshot" --> RA
     H -- "mpsc CHANNEL_CAP + oneshot" --> AA
     RA -- "spawn" --> AA
-    AA -- "mpsc 1024: RegistryEvent" --> RA
+    AA -- "mpsc 1024: AllocationClosed" --> RA
     RA -- "insert / remove_if" --> DM
     LOOP -- "lookup" --> DM
     H -- "lookup" --> DM
@@ -165,8 +161,8 @@ flowchart TB
 
 - **Горещ път** (`ChannelData`, `Send`): един lookup в `DashMap`, един `try_send`, без копиране на payload-а (`Bytes::slice`). Ако опашката е пълна, пакетът се пуска (`dropped_packets`), а не се буферира.
 - **Контролен път** (Allocate, Refresh, ...): отделен task на заявка, ограничен с `Semaphore(CONTROL_POOL)`; текущата стойност по подразбиране е 4096.
-- **Peer към клиент**: `AllocationActor` праща директно през главния сокет, без междинен hop.
-- **Shutdown**: `watch<bool>` спира `Transport`, после `RegistryCmd::ShutdownAll` затваря allocation-ите.
+- **Peer към клиент**: `allocation Actor` праща директно през главния сокет, без междинен hop.
+- **Shutdown**: `watch<bool>` спира `Listener`, после `RegistryHandle::shutdown_all` затваря allocation-ите.
 
 Размерите на опашките и останалите лимити са в `README.md` (конфигурация) и в [Замяна на coturn](06-coturn-migration.md#66-точка-5-политика-за-peer-адреси-и-лимити).
 
@@ -210,11 +206,11 @@ erDiagram
 |-----------|-----------|------------|
 | `ROUTES_INDEX` | `Arc<DashMap>` в `RegistryHandle` | Пише `RegistryActor`, четат `Transport` и `control` |
 | `ALLOC_RECORD`, `per_user`, `in_use_ports` | Полета на `RegistryActor` | `RegistryActor` |
-| `ALLOCATION_STATE`, `PERMISSION`, `CHANNEL_BINDING` | Полета на `AllocationActor` | Съответният `AllocationActor` |
+| `ALLOCATION_STATE`, `PERMISSION`, `CHANNEL_BINDING` | Полета на `allocation Actor` | Съответният `allocation Actor` |
 
 Инварианти:
 
-- един allocation на клиентски адрес (иначе 437);
+- един allocation на клиентски адрес (иначе 437; повторена същата заявка получава същия отговор);
 - един порт на allocation; портът се освобождава едва след `AllocationClosed`;
 - един peer адрес е вързан най-много към един канал и обратно;
 - `routes` се чисти с `remove_if`, само ако записът още сочи към същия allocation.

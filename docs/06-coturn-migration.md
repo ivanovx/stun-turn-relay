@@ -78,7 +78,7 @@ flowchart TD
     M["Измерете: колко клиентски сесии<br/>реално ползват relay през TCP?<br/>(getStats: relayProtocol = tcp или tls)"]
     Q --> M
     M -->|"почти няма"| A["Вариант А: само UDP.<br/>Нищо за правене"]
-    M -->|"има значима част"| B{"Искате ли един сървър?"}
+    M -->|"има значима част"| B{"вградено правило:<br/>loopback, private, CGNAT,<br/>link-local, reserved,<br/>multicast, IPv6 ULA?"}
     B -->|"не е задължително"| C["Вариант Б: coturn само за TCP/TLS fallback<br/>(същият secret, realm, REST credentials)<br/>+ този релей за UDP"]
     B -->|"да"| D["Вариант В: TCP в този сървър<br/>(отделна задача)"]
 ```
@@ -136,7 +136,7 @@ flowchart TD
     N --> A{"в ALLOWED_PEER_IPS?"}
     A -->|"да"| OK(["позволен"])
     A -->|"не"| P{"ALLOW_PRIVATE_PEERS=true?"}
-    P -->|"не"| B{"вграденo правило:<br/>loopback, private, link-local,<br/>unspecified, multicast, broadcast,<br/>IPv6 ULA / link-local?"}
+    P -->|"не"| B{"вградено правило:<br/>loopback, private, CGNAT,<br/>link-local, reserved,<br/>multicast, IPv6 ULA?"}
     P -->|"да"| D
     B -->|"да"| NO(["403, PolicyBlocked"])
     B -->|"не"| D{"в DENIED_PEER_IPS?"}

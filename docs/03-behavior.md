@@ -10,17 +10,17 @@ flowchart TD
     L -->|"да"| D0["drop"]
     L -->|"не"| CD{"първи байт 0x40..0x7F<br/>и поне 4 байта?"}
     CD -->|"да"| PC{"валиден канал<br/>и достатъчна дължина?"}
-    PC -->|"да"| OCD["Outcome ChannelData"]
+    PC -->|"да"| OCD["Datagram ChannelData"]
     PC -->|"не"| D1["drop"]
     CD -->|"не"| ST{"поне 20 байта, първите 2 бита 00,<br/>magic cookie 0x2112A442?"}
     ST -->|"не"| D2["drop"]
     ST -->|"да"| PA{"parse успешен?<br/>дължина, атрибути, FINGERPRINT"}
     PA -->|"не"| D3["drop"]
     PA -->|"да"| M{"клас и метод"}
-    M -->|"Request Binding"| RB["Outcome Reply<br/>Binding success"]
-    M -->|"Request Allocate, Refresh,<br/>CreatePermission, ChannelBind"| TQ["Outcome Turn"]
-    M -->|"Indication Send"| TI["Outcome Turn"]
-    M -->|"друг Request"| R4["Outcome Reply<br/>400 Bad Request"]
+    M -->|"Request Binding"| RB["Datagram Reply<br/>Binding success"]
+    M -->|"Request Allocate, Refresh,<br/>CreatePermission, ChannelBind"| TQ["Datagram Request"]
+    M -->|"Indication Send"| TI["Datagram SendIndication"]
+    M -->|"друг Request"| R4["Datagram Reply<br/>400 Bad Request"]
     M -->|"друго"| D4["drop"]
     OCD --> F1["handle_channel_data:<br/>lookup и try_send SendOnChannel"]
     TQ --> SEM{"свободен слот<br/>от 1024?"}
@@ -37,7 +37,7 @@ sequenceDiagram
     participant C as Клиент
     participant T as Transport
     C->>T: Binding Request
-    T->>T: handle_datagram: parse, Reply
+    T->>T: classify: parse, Reply
     T-->>C: Binding Success с XOR-MAPPED-ADDRESS и FINGERPRINT
     Note over C,T: Без credentials, без състояние, без registry
 ```
@@ -50,21 +50,21 @@ sequenceDiagram
     participant C as Клиент
     participant T as Transport
     participant H as handle_request
-    participant A as HmacAuth
+    participant A as Authenticator
     participant R as RegistryActor
     participant L as AllocationActor
 
     C->>T: Allocate без credentials
-    T->>H: Outcome Turn, spawn
+    T->>H: Datagram Request, spawn
     H->>A: authenticate
     A-->>H: Unauthorized
     H-->>C: 401 с REALM и NONCE
 
     C->>T: Allocate с USERNAME, REALM, NONCE, MESSAGE-INTEGRITY
-    T->>H: Outcome Turn, spawn
+    T->>H: Datagram Request, spawn
     H->>A: authenticate, строга проверка
     A-->>H: Authenticated user_id и key
-    H->>R: RegistryCmd Allocate
+    H->>R: Command Allocate
     alt вече има allocation за този адрес
         R-->>H: AllocationMismatch
         H-->>C: 437
@@ -100,13 +100,13 @@ sequenceDiagram
     participant P as Peer
 
     C->>T: CreatePermission за IP на peer
-    T->>H: Outcome Turn
+    T->>H: Datagram Request
     H->>H: автентикация върху съществуващ allocation
     H->>H: peer политика за всички адреси
     alt някой адрес е забранен
         H-->>C: 403, PolicyBlocked
     else всички са позволени
-        H->>L: AllocationCmd CreatePermission
+        H->>L: Command CreatePermission
         L->>L: permissions[ip] = сега плюс 300 s
         L-->>H: Ok
         H-->>C: 200
@@ -135,9 +135,9 @@ sequenceDiagram
     participant P as Peer
 
     C->>T: ChannelBind с CHANNEL-NUMBER и XOR-PEER-ADDRESS
-    T->>H: Outcome Turn
+    T->>H: Datagram Request
     H->>H: канал 0x4000..0x7FFF, порт различен от 0, peer политика
-    H->>L: AllocationCmd ChannelBind
+    H->>L: Command ChannelBind
     L->>L: чисти изтеклите връзки
     alt канал или peer вече са вързани другаде
         L-->>H: BadRequest
@@ -171,11 +171,11 @@ sequenceDiagram
     participant R as RegistryActor
 
     C->>H: Refresh с LIFETIME
-    H->>L: AllocationCmd Refresh
+    H->>L: Command Refresh
     alt LIFETIME е 0
         L-->>H: 0
         H-->>C: 200 с LIFETIME 0
-        L->>R: RegistryEvent AllocationClosed
+        L->>R: AllocationClosed
         R->>R: routes.remove_if, порт свободен, квота намалена
     else LIFETIME над 0
         L->>L: expires_at = сега плюс min(LIFETIME, 600)
@@ -195,7 +195,7 @@ sequenceDiagram
 
     Note over L: sleep_until expires_at се задейства
     L->>L: цикълът приключва, сокетът се затваря
-    L->>R: RegistryEvent AllocationClosed
+    L->>R: AllocationClosed
     R->>R: routes.remove_if само ако записът е същият allocation
     R->>R: освобождава порта, намалява per_user
     R->>TEL: AllocationClosed с bytes_relayed
@@ -223,8 +223,8 @@ sequenceDiagram
     M->>T: shutdown watch = true
     T-->>M: recv цикълът приключва, повече няма нови пакети
     M->>R: shutdown_all
-    R->>L: AllocationCmd Shutdown, до 1 s на allocation
-    L->>R: RegistryEvent AllocationClosed
+    R->>L: Command Shutdown, до 1 s на allocation
+    L->>R: AllocationClosed
     R->>R: изчаква до 3 s всички да се затворят
     R-->>M: готово
     M->>M: изчаква registry и metrics задачите

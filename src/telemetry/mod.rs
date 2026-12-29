@@ -1,165 +1,17 @@
-//! Telemetry: bounded event channel + lock-free atomic counters.
-//! `emit` never blocks the caller (`try_send`).
+//! Telemetry: lock-free counters plus a bounded event channel to the log consumer.
 
-use crate::types::AllocationId;
-use std::net::{IpAddr, SocketAddr};
+mod event;
+pub mod http;
+mod metrics;
+mod prometheus;
+
+pub use event::TelemetryEvent;
+pub use metrics::Metrics;
+
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
-
-pub mod http;
-
-#[allow(dead_code)] // PolicyBlocked is used from Phase 3
-#[derive(Debug, Clone)]
-pub enum TelemetryEvent {
-    AllocationOpened {
-        allocation_id: AllocationId,
-        client_addr: SocketAddr,
-        relayed_addr: SocketAddr,
-        username: String,
-    },
-    AllocationClosed {
-        allocation_id: AllocationId,
-        username: String,
-        bytes_relayed: u64,
-    },
-    PolicyBlocked {
-        client_addr: SocketAddr,
-        target_ip: IpAddr,
-        reason: &'static str,
-    },
-}
-
-#[derive(Debug, Default)]
-pub struct Metrics {
-    pub active_allocations: AtomicUsize,
-    pub total_relayed_bytes: AtomicU64,
-    pub dropped_packets: AtomicU64,
-    pub received_packets: AtomicU64,
-    pub received_bytes: AtomicU64,
-    pub sent_packets: AtomicU64,
-    pub sent_bytes: AtomicU64,
-    pub channel_data_packets: AtomicU64,
-    pub queue_full_drops: AtomicU64,
-    pub control_pool_drops: AtomicU64,
-    pub permission_drops: AtomicU64,
-    pub oversize_drops: AtomicU64,
-    pub dropped_events: AtomicU64,
-    pub allocations_total: AtomicU64,
-    pub auth_failures: AtomicU64,
-    pub policy_blocked: AtomicU64,
-}
-
-impl Metrics {
-    /// Prometheus text exposition format (version 0.0.4).
-    pub fn render_prometheus(&self) -> String {
-        let mut out = String::new();
-        let mut metric = |name: &str, kind: &str, help: &str, value: u64| {
-            out.push_str(&format!(
-                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
-            ));
-        };
-        metric(
-            "relay_active_allocations",
-            "gauge",
-            "Currently active TURN allocations.",
-            self.active_allocations.load(Ordering::Relaxed) as u64,
-        );
-        metric(
-            "relay_allocations_total",
-            "counter",
-            "Allocations created since start.",
-            self.allocations_total.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_relayed_bytes_total",
-            "counter",
-            "Payload bytes relayed in both directions.",
-            self.total_relayed_bytes.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_dropped_packets_total",
-            "counter",
-            "Packets dropped (no permission, full queue, send errors, oversize).",
-            self.dropped_packets.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_received_packets_total",
-            "counter",
-            "UDP datagrams received by the relay socket.",
-            self.received_packets.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_received_bytes_total",
-            "counter",
-            "UDP payload bytes received.",
-            self.received_bytes.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_sent_packets_total",
-            "counter",
-            "UDP datagrams successfully sent.",
-            self.sent_packets.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_sent_bytes_total",
-            "counter",
-            "UDP payload bytes successfully sent.",
-            self.sent_bytes.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_channel_data_packets_total",
-            "counter",
-            "ChannelData datagrams dispatched to allocation actors.",
-            self.channel_data_packets.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_queue_full_drops_total",
-            "counter",
-            "Packets dropped because an allocation queue was full.",
-            self.queue_full_drops.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_control_pool_drops_total",
-            "counter",
-            "Control requests dropped because the control pool was full.",
-            self.control_pool_drops.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_permission_drops_total",
-            "counter",
-            "Packets dropped because the peer permission was missing.",
-            self.permission_drops.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_oversize_drops_total",
-            "counter",
-            "UDP datagrams dropped because they exceeded MAX_DATAGRAM.",
-            self.oversize_drops.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_dropped_events_total",
-            "counter",
-            "Telemetry events dropped because the channel was full.",
-            self.dropped_events.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_auth_failures_total",
-            "counter",
-            "TURN requests rejected with 401/438.",
-            self.auth_failures.load(Ordering::Relaxed),
-        );
-        metric(
-            "relay_policy_blocked_total",
-            "counter",
-            "Peer addresses rejected by the IP policy (403).",
-            self.policy_blocked.load(Ordering::Relaxed),
-        );
-        out
-    }
-}
+use tracing::info;
 
 #[derive(Clone)]
 pub struct Telemetry {
@@ -171,87 +23,33 @@ impl Telemetry {
     /// Spawns the consumer. It exits (after logging a summary) once every
     /// `Telemetry` clone has been dropped.
     pub fn spawn(capacity: usize) -> (Self, JoinHandle<()>) {
-        let (tx, mut rx) = mpsc::channel::<TelemetryEvent>(capacity);
+        let (tx, rx) = mpsc::channel(capacity);
         let metrics = Arc::new(Metrics::default());
-        let m = metrics.clone();
-        let task = tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                match ev {
-                    TelemetryEvent::AllocationOpened {
-                        allocation_id,
-                        client_addr,
-                        relayed_addr,
-                        username,
-                    } => {
-                        info!(id = allocation_id.0, %client_addr, %relayed_addr, %username, "allocation opened");
-                    }
-                    TelemetryEvent::AllocationClosed {
-                        allocation_id,
-                        username,
-                        bytes_relayed,
-                    } => {
-                        info!(id = allocation_id.0, %username, bytes_relayed, "allocation closed");
-                    }
-                    TelemetryEvent::PolicyBlocked {
-                        client_addr,
-                        target_ip,
-                        reason,
-                    } => {
-                        warn!(%client_addr, %target_ip, reason, "policy blocked");
-                    }
-                }
-            }
-            info!(
-                active = m.active_allocations.load(Ordering::Relaxed),
-                relayed_bytes = m.total_relayed_bytes.load(Ordering::Relaxed),
-                dropped_packets = m.dropped_packets.load(Ordering::Relaxed),
-                dropped_events = m.dropped_events.load(Ordering::Relaxed),
-                "telemetry flushed"
-            );
-        });
+        let task = tokio::spawn(consume(rx, metrics.clone()));
         (Telemetry { tx, metrics }, task)
     }
 
-    pub fn emit(&self, ev: TelemetryEvent) {
-        if self.tx.try_send(ev).is_err() {
-            self.metrics.dropped_events.fetch_add(1, Ordering::Relaxed);
+    /// Never blocks: events are dropped (and counted) when the consumer lags behind.
+    pub fn emit(&self, event: TelemetryEvent) {
+        if self.tx.try_send(event).is_err() {
+            self.metrics.dropped_events.inc();
         }
     }
 
-    pub fn metrics(&self) -> Arc<Metrics> {
-        self.metrics.clone()
+    pub fn metrics(&self) -> &Arc<Metrics> {
+        &self.metrics
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prometheus_output_contains_all_metrics() {
-        let m = Metrics::default();
-        m.active_allocations.store(3, Ordering::Relaxed);
-        m.total_relayed_bytes.store(1234, Ordering::Relaxed);
-        let text = m.render_prometheus();
-        assert!(
-            text.contains("# TYPE relay_active_allocations gauge\nrelay_active_allocations 3\n")
-        );
-        assert!(text.contains("relay_relayed_bytes_total 1234\n"));
-        for name in [
-            "relay_allocations_total",
-            "relay_dropped_packets_total",
-            "relay_received_packets_total",
-            "relay_sent_packets_total",
-            "relay_channel_data_packets_total",
-            "relay_queue_full_drops_total",
-            "relay_control_pool_drops_total",
-            "relay_permission_drops_total",
-            "relay_oversize_drops_total",
-            "relay_dropped_events_total",
-            "relay_auth_failures_total",
-            "relay_policy_blocked_total",
-        ] {
-            assert!(text.contains(name), "missing {name}");
-        }
+async fn consume(mut rx: mpsc::Receiver<TelemetryEvent>, metrics: Arc<Metrics>) {
+    while let Some(event) = rx.recv().await {
+        event.log();
     }
+    info!(
+        active = metrics.active_allocations.get(),
+        relayed_bytes = metrics.relayed_bytes.get(),
+        dropped_packets = metrics.dropped_packets.get(),
+        dropped_events = metrics.dropped_events.get(),
+        "telemetry flushed"
+    );
 }

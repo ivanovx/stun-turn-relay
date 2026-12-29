@@ -4,8 +4,8 @@ Lightweight STUN/TURN relay (UDP) for an E2EE messenger. Rust + tokio, no coturn
 Implements STUN Binding, TURN Allocate / Refresh / CreatePermission / ChannelBind,
 Send/Data indications and ChannelData, with time-limited HMAC credentials.
 
-> Status: written to the architecture spec, phases 1-4 implemented. It has **not been compiled or
-> run by its author's tooling yet** - run `cargo test` first and fix anything the compiler reports.
+> Status: phases 1-4 implemented; unit and end-to-end tests pass (`cargo test`). Not yet verified
+> against the production backend and real WebRTC clients.
 
 ---
 
@@ -119,28 +119,27 @@ flowchart TB
 ### 3.1. Rust Project Layout
 
 ```text
-stun-turn-relay/
-├── Cargo.toml
-└── src/
-    ├── main.rs          # Startup, config loading, SIGTERM/SIGINT handling, task wiring
-    ├── config.rs        # Env/CLI configuration and validation
-    ├── error.rs         # Domain error types (TurnError, CodecError, ConfigError)
-    ├── protocol/        # STUN/TURN binary codec, headers, and attributes
-    │   ├── mod.rs
-    │   ├── stun.rs
-    │   └── turn.rs
-    ├── auth/            # Credential validation, nonce checks, IP & quota policies
-    │   ├── mod.rs
-    │   └── hmac_auth.rs
-    ├── transport/       # UDP socket reader/writer, framing, and relay path
-    │   └── udp.rs
-    ├── registry/        # RegistryActor, port pool, routing index, lifecycle events
-    │   └── mod.rs
-    ├── allocation/      # AllocationActor, permissions, channels, lifetime timer
-    │   └── mod.rs
-    └── telemetry/       # Metrics, structured logs, and session lifecycle events
-        └── mod.rs
+src/
+├── main.rs        # Picks server mode or a subcommand
+├── app/           # Server lifecycle: startup, signals, graceful shutdown
+├── cli/           # mint-credentials and loadtest subcommands
+├── config/        # Environment parsing and validation
+├── transport/     # Receive loop and datagram classification
+├── control/       # TURN requests: authentication + one file per method
+├── registry/      # Admission: quotas, relay ports, routing table, cleanup
+├── allocation/    # One task per allocation: permissions, channels, relaying
+├── auth/          # Time-limited credentials and nonces
+├── policy/        # Which peer IPs may be relayed to
+├── protocol/      # STUN and TURN wire formats
+├── telemetry/     # Counters, log events, /metrics endpoint
+├── loadtest/      # Load generator
+├── e2e/           # End-to-end tests over loopback
+├── udp.rs         # UDP socket basics
+├── clock.rs       # Unix time
+└── error.rs       # Error types
 ```
+
+Dependencies point one way: `app` -> `transport` -> `control` -> `registry` -> `allocation` -> `protocol`.
 
 ### 3.2. Module Responsibilities
 
@@ -214,6 +213,9 @@ stateDiagram-v2
 ---
 
 ## 4. Message and Domain Types Specification (Rust)
+
+> Original design specification. The types as implemented are in
+> [docs/02-class-diagrams.md](docs/02-class-diagrams.md).
 
 ```rust
 use bytes::Bytes;

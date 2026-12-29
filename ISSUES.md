@@ -9,7 +9,7 @@
 - Този сървър използва `base64(HMAC-SHA256(secret, username))`. Еднакъв secret не е достатъчен: паролите се различават и удостоверяването с coturn credentials ще се провали.
 - За обсъждане: съвместим режим с HMAC-SHA1 или промяна на backend-а. Да се провери реалният формат на username и генераторът на credentials.
 
-Източници: [coturn TURN REST API](https://github.com/coturn/coturn/blob/4.6.3/README.turnserver#turn-rest-api), [hmac_auth.rs](./src/auth/hmac_auth.rs).
+Източници: [coturn TURN REST API](https://github.com/coturn/coturn/blob/4.6.3/README.turnserver#turn-rest-api), [authenticator.rs](./src/auth/authenticator.rs).
 
 ## 2. TURN-over-TCP
 
@@ -25,7 +25,7 @@
 - Coturn описва запазване на първоначалната парола за поддържана сесия след изтичането ѝ.
 - За обсъждане: срокът на credentials, обновяването им от приложението и очакваното поведение при дълги разговори. Необходимо е тестване с реалните клиенти.
 
-Източници: [hmac_auth.rs](./src/auth/hmac_auth.rs), [coturn TURN REST API](https://github.com/coturn/coturn/blob/4.6.3/README.turnserver#turn-rest-api).
+Източници: [authenticator.rs](./src/auth/authenticator.rs), [coturn TURN REST API](https://github.com/coturn/coturn/blob/4.6.3/README.turnserver#turn-rest-api).
 
 ## 4. Docker и мрежови настройки
 
@@ -39,7 +39,7 @@
 - Има собствени ограничения, включително максимум 2048 байта на входящ UDP datagram, 2000 allocations глобално и 16 на потребител по подразбиране. Да се проверят спрямо реалния трафик и натоварване.
 - `ALLOW_PRIVATE_PEERS=true` е предназначено само за разработка; не е еквивалентно на фините `--denied-peer-ip` правила.
 
-Източници: [policy.rs](./src/auth/policy.rs), [config.rs](./src/config.rs), [udp.rs](./src/transport/udp.rs).
+Източници: [policy](./src/policy/mod.rs), [config](./src/config/mod.rs), [listener.rs](./src/transport/listener.rs).
 
 ## Проверка преди замяна
 
