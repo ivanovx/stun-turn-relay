@@ -166,7 +166,7 @@ flowchart LR
 | Стъпка | Как | Успех е, когато |
 |--------|-----|-----------------|
 | Credentials | `mint-credentials` с реален `username` от backend-а и сравнение на паролата | Паролите съвпадат |
-| Външен клиент | Trickle ICE страницата на WebRTC samples с `turn:<host>:<порт>`, `username`, `credential`; или `turnutils_uclient` от пакета на coturn | Появява се кандидат от тип `relay` |
+| Външен клиент | Trickle ICE страницата на WebRTC samples с `turn:<host>:<порт>`, `username`, `credential`; или `turnutils_uclient -c --no-even-port` от пакета на coturn (EVEN-PORT не се поддържа) | Появява се кандидат от тип `relay` |
 | Реални клиенти | Принудителен relay (`iceTransportPolicy: relay`) в тестов билд | Разговорът тече, `relayProtocol = udp` |
 | Дълъг разговор | `mint-credentials` с TTL 120 s и разговор над 5 минути | Няма прекъсване при изтичането; нов Allocate с изтеклите credentials дава 401 |
 | Натоварване | `stun-turn-relay loadtest <host:порт> 40 60 50 160` (в рамките на реалния порт-диапазон) | Загуби и RTT в приемливи граници, паметта е стабилна |

@@ -34,6 +34,12 @@ pub async fn handle_request(
         Err(error) => return challenge(ctx, msg, src, error),
     };
 
+    let unknown = turn::unknown_attributes(msg);
+    if !unknown.is_empty() {
+        debug!(%src, method = msg.method, ?unknown, "unknown attributes");
+        return Some(turn::unknown_attributes_response(msg, &unknown));
+    }
+
     let response = match dispatch(ctx, msg, src, &auth, allocation).await {
         Ok(attributes) => StunMessage {
             class: Class::SuccessResponse,

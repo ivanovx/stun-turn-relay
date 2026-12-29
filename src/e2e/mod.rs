@@ -3,6 +3,7 @@
 
 mod auth;
 mod client;
+mod compatibility;
 mod limits;
 mod load;
 mod peers;

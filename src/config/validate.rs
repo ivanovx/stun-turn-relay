@@ -81,6 +81,14 @@ impl Config {
             self.allocation_lifetime_secs,
             "must be in 1..=600",
         )?;
+        if let Some(external_ip) = self.external_ip {
+            ensure(
+                external_ip.is_ipv4() == self.listen_addr.is_ipv4(),
+                "EXTERNAL_IP",
+                external_ip,
+                "must be of the same family (IPv4 or IPv6) as LISTEN_ADDR",
+            )?;
+        }
         ensure(
             self.max_bitrate_kbps <= MAX_BITRATE_KBPS,
             "MAX_BITRATE_KBPS",

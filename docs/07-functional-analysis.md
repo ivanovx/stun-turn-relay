@@ -534,6 +534,9 @@ Metrics HTTP endpoint няма authentication и трябва да е bind-на�
 |---|---|
 | Некоректен STUN header/attribute/fingerprint | Drop; не се опитва network response |
 | Неподдържана STUN request | 400 Bad Request |
+| Непознат задължителен атрибут | 420 Unknown Attribute със списък; при Send indication: drop |
+| Allocate за друго семейство адреси | 440 Address Family not Supported |
+| Peer или Refresh за друго семейство адреси | 443 Peer Address Family Mismatch |
 | Липсващи или невалидни credentials | 401 Unauthorized плюс REALM/NONCE challenge |
 | Изтекъл или невалиден nonce | 438 Stale Nonce плюс свеж challenge |
 | Забранен peer IP | 403 Forbidden |

@@ -28,6 +28,7 @@ pub mod method {
 }
 
 pub mod attr {
+    pub const MAPPED_ADDRESS: u16 = 0x0001;
     pub const MESSAGE_INTEGRITY: u16 = 0x0008;
     pub const XOR_MAPPED_ADDRESS: u16 = 0x0020;
     pub const FINGERPRINT: u16 = 0x8028;

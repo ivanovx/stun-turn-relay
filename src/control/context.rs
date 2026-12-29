@@ -2,6 +2,7 @@ use crate::auth::Authenticator;
 use crate::config::Config;
 use crate::error::TurnError;
 use crate::policy::PeerPolicy;
+use crate::protocol::turn::AddressFamily;
 use crate::rate_limit::{Rate, SourceLimiter};
 use crate::registry::RegistryHandle;
 use crate::telemetry::{Telemetry, TelemetryEvent};
@@ -17,6 +18,8 @@ pub struct ControlContext {
     pub telemetry: Telemetry,
     pub(super) auth: Authenticator,
     pub(super) default_lifetime_secs: u32,
+    /// Family of all relayed addresses.
+    pub(super) relay_family: AddressFamily,
     peer_policy: PeerPolicy,
     unauthenticated: SourceLimiter,
 }
@@ -33,6 +36,7 @@ impl ControlContext {
                 cfg.credential_grace_secs,
             ),
             default_lifetime_secs: cfg.allocation_lifetime_secs,
+            relay_family: AddressFamily::of(cfg.listen_addr.ip()),
             peer_policy: PeerPolicy {
                 allow_private: cfg.allow_private_peers,
                 allowed: cfg.allowed_peer_ips.clone(),
@@ -53,14 +57,19 @@ impl ControlContext {
         allowed
     }
 
-    /// SSRF protection: refuses peers the policy does not allow and reports the attempt.
+    /// Refuses peers the policy does not allow (SSRF protection, reported) and peers the
+    /// relay socket cannot reach.
     pub(super) fn check_peer(
         &self,
         client_addr: SocketAddr,
         target_ip: IpAddr,
     ) -> Result<(), TurnError> {
         let Some(reason) = self.peer_policy.check(target_ip) else {
-            return Ok(());
+            return if AddressFamily::of(target_ip) == self.relay_family {
+                Ok(())
+            } else {
+                Err(TurnError::AddressFamilyMismatch)
+            };
         };
         self.telemetry.metrics().policy_blocked.inc();
         self.telemetry.emit(TelemetryEvent::PolicyBlocked {

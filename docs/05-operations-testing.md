@@ -11,7 +11,7 @@
 | `CREDENTIAL_GRACE_SECS` | `3600` | Колко след изтичане credentials важат за съществуващ allocation (0 до 86400) |
 | `REALM` | `relay` | TURN realm |
 | `LISTEN_ADDR` | `0.0.0.0:3478` | Входен UDP сокет; портът трябва да е извън релейния диапазон |
-| `EXTERNAL_IP` | IP от `LISTEN_ADDR` | Адрес, достижим от peer-ите, влиза във всеки XOR-RELAYED-ADDRESS |
+| `EXTERNAL_IP` | IP от `LISTEN_ADDR` | Адрес, достижим от peer-ите, влиза във всеки XOR-RELAYED-ADDRESS; от същото семейство (IPv4 или IPv6) като `LISTEN_ADDR` |
 | `RELAY_MIN_PORT`, `RELAY_MAX_PORT` | `49152`, `49352` | Релеен порт-диапазон (един порт на allocation); минимум 1024 |
 | `MAX_ALLOCATIONS` | `2000` | Глобален лимит (реално най-много размера на порт-диапазона) |
 | `MAX_ALLOCATIONS_PER_USER` | `16` | На `user_id` |
@@ -135,6 +135,8 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | 486 | Квота на потребителя (`MAX_ALLOCATIONS_PER_USER`) | Старите allocation-и не са затворени; увеличете лимита или намалете lifetime |
 | Много клиенти не получават отговор, расте `relay_unauth_rate_drops_total` | Релеят вижда всички през един адрес (голям NAT, прокси, Docker Desktop) | Увеличете или изключете `UNAUTH_RATE_PER_IP`; на Linux ползвайте host мрежа |
 | 508 | Глобален лимит или изчерпан порт-диапазон | Разширете `RELAY_MIN_PORT..RELAY_MAX_PORT` и публикуваните портове |
+| 420 | Клиентът иска функция, която релеят няма (EVEN-PORT, DONT-FRAGMENT) | `RUST_LOG=debug` показва кодовете на атрибутите; при `turnutils_uclient` добавете `-c --no-even-port` |
+| 440 или 443 | Клиентът иска IPv6 от IPv4 релей (или обратно) | Нормално при клиенти с двете семейства; те продължават с другото |
 | 403 | Peer адресът е забранен | Проверете `relay_policy_blocked_total` и лога; добавете `ALLOWED_PEER_IPS` само за доверени адреси |
 | Allocate е успешен, но няма медия | Грешен `EXTERNAL_IP`; затворен релеен диапазон; peer зад NAT, който не пуска; няма permission | Проверете relayed адреса от отговора, firewall, `CreatePermission` |
 | `relay_dropped_packets_total` расте | Пакети без permission, пълна опашка, над 2048 B | `debug` логове; увеличете `CHANNEL_CAP`, ако опашките са пълни |
@@ -145,7 +147,7 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 
 ## 5.8 Тестове
 
-Общо **84 теста**: 68 модулни и 16 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
+Общо **88 теста**: 69 модулни и 19 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
 
 | End-to-end тест | Какво доказва |
 |-----------------|---------------|
@@ -163,6 +165,9 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | `configurable_peer_ranges` | `ALLOWED_PEER_IPS` бие вградените забрани; `DENIED_PEER_IPS` (диапазон и единичен адрес) |
 | `unauthenticated_requests_are_rate_limited_but_users_are_not` | Над `UNAUTH_RATE_PER_IP` няма отговор; потребител с валидни credentials от същия IP продължава да работи |
 | `bandwidth_is_limited_in_both_directions` | Трафикът над `MAX_BITRATE_KBPS` се изхвърля поотделно за всяка посока |
+| `unknown_required_attributes_are_refused` | 420 със списък на атрибутите; незадължителните се игнорират; без credentials отговорът остава 401 |
+| `send_indication_with_unknown_attribute_is_dropped` | Send indication с непознат задължителен атрибут не се препраща |
+| `other_address_family_is_refused` | 440 при Allocate за IPv6, 443 при IPv6 peer и при Refresh за IPv6 |
 | `loadtest_smoke` | 3 симулирани клиента, 150 изпратени пакета, ехо през релея |
 
 При всеки push към `main`, при pull request и веднъж седмично [CI](../.github/workflows/ci.yml) пуска:

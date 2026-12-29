@@ -154,3 +154,12 @@ fn bitrate_limit_is_bounded_and_can_be_disabled() {
     assert!(bitrate("31").is_err());
     assert!(bitrate("10000001").is_err());
 }
+
+#[test]
+fn external_ip_must_match_the_listener_family() {
+    let with = |listen, external| cfg(&[("LISTEN_ADDR", listen), ("EXTERNAL_IP", external)]);
+    assert!(with("0.0.0.0:3478", "203.0.113.10").is_ok());
+    assert!(with("[::]:3478", "2001:db8::1").is_ok());
+    assert!(with("0.0.0.0:3478", "2001:db8::1").is_err());
+    assert!(with("[::]:3478", "203.0.113.10").is_err());
+}

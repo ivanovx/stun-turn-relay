@@ -65,6 +65,12 @@ pub enum TurnError {
     BadRequest,
     Unauthorized,
     StaleNonce,
+    /// A comprehension-required attribute this server does not know.
+    UnknownAttribute,
+    /// The relay has no address of the requested family.
+    UnsupportedAddressFamily,
+    /// Peer (or Refresh) of another family than the allocation.
+    AddressFamilyMismatch,
     AllocationMismatch,
     ForbiddenPeer,
     QuotaExceeded,

@@ -8,7 +8,7 @@
 | TURN (RFC 5766 / 8656) над UDP | Allocate, Refresh, CreatePermission, ChannelBind, Send и Data indication, ChannelData |
 | Автентикация | Long-term credentials с времево ограничени (REST API) username и парола, съвместими с coturn `use-auth-secret` |
 
-Не се поддържат: TURN-over-TCP/TLS/DTLS, TURN TCP allocations към peer (RFC 6062), IPv6 allocation на IPv4 сокет и обратно, RESERVATION-TOKEN и EVEN-PORT.
+Не се поддържат: TURN-over-TCP/TLS/DTLS, TURN TCP allocations към peer (RFC 6062), IPv6 allocation на IPv4 сокет и обратно, RESERVATION-TOKEN, EVEN-PORT и DONT-FRAGMENT. Заявка с някое от тях получава грешка (виж 4.4), за да може клиентът да опита без него.
 
 ## 4.2 Формати на пакетите
 
@@ -51,6 +51,7 @@
 | USERNAME | `0x0006` | `expiry:user_id` |
 | MESSAGE-INTEGRITY | `0x0008` | HMAC-SHA1, 20 B |
 | ERROR-CODE | `0x0009` | Клас, номер, причина |
+| UNKNOWN-ATTRIBUTES | `0x000A` | Списък (по 2 B) на непознатите атрибути при 420 |
 | CHANNEL-NUMBER | `0x000C` | Канал (2 B) и 2 B резервирани |
 | LIFETIME | `0x000D` | Секунди (4 B) |
 | XOR-PEER-ADDRESS | `0x0012` | Адрес на peer |
@@ -58,6 +59,7 @@
 | REALM | `0x0014` | От сървъра при 401 и 438; от клиента в заявки |
 | NONCE | `0x0015` | Същото |
 | XOR-RELAYED-ADDRESS | `0x0016` | `EXTERNAL_IP:релеен порт` |
+| REQUESTED-ADDRESS-FAMILY | `0x0017` | Първи байт `0x01` (IPv4) или `0x02` (IPv6) |
 | REQUESTED-TRANSPORT | `0x0019` | Първи байт 17 (UDP) |
 | XOR-MAPPED-ADDRESS | `0x0020` | Адрес на клиента, видян от сървъра |
 | FINGERPRINT | `0x8028` | CRC-32 XOR `0x5354554E`, винаги последен |
@@ -143,8 +145,11 @@ flowchart TD
 | 400 | `BadRequest` | Лош атрибут, не-UDP транспорт, лош канал, конфликт на канали, неподдържан метод |
 | 401 | `Unauthorized` | Липсват или са невалидни credentials, изтекли credentials, чужд собственик |
 | 403 | `ForbiddenPeer` | Peer адресът е забранен от политиката |
+| 420 | `UnknownAttribute` | Непознат задължителен атрибут (код под `0x8000`) в Binding или, след успешна автентикация, в TURN заявка; Send indication с такъв атрибут се пуска без отговор |
 | 437 | `AllocationMismatch` | Няма allocation за този адрес (Refresh, CreatePermission, ChannelBind) или вече има (Allocate) |
 | 438 | `StaleNonce` | Невалиден или изтекъл nonce |
+| 440 | `UnsupportedAddressFamily` | Allocate иска семейство адреси, различно от това на `LISTEN_ADDR` |
+| 443 | `AddressFamilyMismatch` | Peer (CreatePermission, ChannelBind) или Refresh за друго семейство адреси |
 | 486 | `QuotaExceeded` | Квота на потребителя, 256 permission-а или 128 канала |
 | 500 | `InternalError` | Вътрешен канал към registry е затворен |
 | 508 | `InsufficientCapacity` | Глобален лимит или изчерпан порт-диапазон |
@@ -209,7 +214,7 @@ flowchart LR
 - Само UDP. Няма TCP, TLS и DTLS.
 - Повторно изпратен (retransmit) `Allocate` получава същия отговор, но повторен `Refresh` с 0 след изтриване получава `437`; клиентите по RFC го третират като успех.
 - Грешките, различни от 401 и 438, нямат MESSAGE-INTEGRITY.
-- Семейството адреси на релейния сокет следва `LISTEN_ADDR`; peer от другото семейство е недостъпен.
+- Семейството адреси на релейния сокет следва `LISTEN_ADDR`; peer от другото семейство получава `443`. Allocate без REQUESTED-ADDRESS-FAMILY получава семейството на сървъра, дори то да е IPv6 (по RFC 8656 се подразбира IPv4).
 - Лимитът на трафика е за allocation, а не за потребител: общият максимум на потребител е `MAX_BITRATE_KBPS` x `MAX_ALLOCATIONS_PER_USER`.
 - Състоянието е в паметта на един процес: при рестарт всички allocation-и се губят и клиентите трябва да създадат нови.
 - Собствеността се определя по `user_id`: всички устройства със същия `user_id` споделят квотата, но всяко управлява само allocation-а на собствения си 5-tuple (адрес на клиента).

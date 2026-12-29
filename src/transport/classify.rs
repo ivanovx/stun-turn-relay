@@ -49,7 +49,12 @@ pub(super) fn classify(data: Bytes, src: SocketAddr) -> Datagram {
 fn classify_stun(msg: StunMessage, raw: Bytes, src: SocketAddr) -> Datagram {
     match (msg.class, msg.method) {
         (Class::Request, stun::method::BINDING) => {
-            Datagram::Reply(StunMessage::binding_success(msg.transaction_id, src).encode(true))
+            let unknown = turn::unknown_attributes(&msg);
+            Datagram::Reply(if unknown.is_empty() {
+                StunMessage::binding_success(msg.transaction_id, src).encode(true)
+            } else {
+                turn::unknown_attributes_response(&msg, &unknown)
+            })
         }
         (
             Class::Request,
@@ -60,7 +65,9 @@ fn classify_stun(msg: StunMessage, raw: Bytes, src: SocketAddr) -> Datagram {
             msg.transaction_id,
             TurnError::BadRequest,
         )),
-        (Class::Indication, method::SEND) => Datagram::SendIndication(msg),
+        (Class::Indication, method::SEND) if turn::unknown_attributes(&msg).is_empty() => {
+            Datagram::SendIndication(msg)
+        }
         _ => {
             debug!(%src, class = ?msg.class, method = msg.method, "ignoring STUN message");
             Datagram::Drop
