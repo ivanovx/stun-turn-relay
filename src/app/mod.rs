@@ -21,16 +21,24 @@ pub async fn run() -> ExitCode {
     info!(?cfg, "starting stun-turn-relay");
     log_warnings(&cfg);
 
-    let server = match Server::start(&cfg).await {
+    let mut server = match Server::start(&cfg).await {
         Ok(server) => server,
         Err(error) => {
             error!("{error}");
             return ExitCode::FAILURE;
         }
     };
-    signal::shutdown_requested().await;
-    info!("shutdown signal received");
-    server.stop().await
+    tokio::select! {
+        _ = signal::shutdown_requested() => {
+            info!("shutdown signal received");
+            server.stop().await
+        }
+        // Exit instead of limping on, so that the supervisor (Docker) restarts the relay.
+        _ = server.failed() => {
+            let _ = server.stop().await;
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn init_logging() {

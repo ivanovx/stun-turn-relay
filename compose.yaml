@@ -25,8 +25,11 @@ services:
       # Optional coturn-style peer rules (comma separated: IP, CIDR or start-end range).
       ALLOWED_PEER_IPS: ${ALLOWED_PEER_IPS:-}
       DENIED_PEER_IPS: ${DENIED_PEER_IPS:-}
-      # Set to 0.0.0.0:9100 to enable /metrics inside the container, and uncomment the port below.
-      METRICS_ADDR: ${METRICS_ADDR:-}
+      # /metrics and /healthz; the health check below needs port 9100. To scrape it from outside
+      # the container set 0.0.0.0:9100 and uncomment the port below.
+      METRICS_ADDR: ${METRICS_ADDR:-127.0.0.1:9100}
+      # true = write user ids and IP addresses to the log.
+      LOG_IDENTITIES: ${LOG_IDENTITIES:-false}
       RUST_LOG: ${RUST_LOG:-info}
     # The published ports are derived from the same variables as the configuration, so they cannot drift.
     # Every allocation uses one relay port: the range size is the maximum number of concurrent allocations.
@@ -38,6 +41,13 @@ services:
     # For high-throughput Linux hosts (avoids Docker's UDP NAT): remove `ports`
     # and use host networking instead, with an explicit EXTERNAL_IP.
     # network_mode: host
+    # Fails if the relay does not answer STUN on its own port.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     read_only: true
     cap_drop:
       - ALL

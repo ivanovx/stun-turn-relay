@@ -367,6 +367,8 @@ pub enum TelemetryEvent {
 | `CHANNEL_CAP` | Bounded `mpsc` capacity for allocation command queues | `2048` |
 | `CONTROL_POOL` | Maximum concurrent TURN control requests | `4096` |
 | `UDP_WORKERS` | Concurrent receive workers sharing the UDP socket; defaults to detected CPU count (1–64) | detected CPU count |
+| `METRICS_ADDR` | Enables `/metrics` and `/healthz` on this address | `127.0.0.1:9100` |
+| `LOG_IDENTITIES` | Write user ids and IP addresses to the log | `false` |
 | `RUST_LOG` | Log filter (`tracing` / `env_logger`) | `info` |
 
 ### 6.2. Container Networking & Graceful Shutdown

@@ -23,6 +23,7 @@
 | `DENIED_PEER_IPS` | празно | Допълнителни забранени диапазони |
 | `ALLOW_PRIVATE_PEERS` | `false` | **Само за разработка**: изключва вградените забрани |
 | `METRICS_ADDR` | не е зададен | Напр. `127.0.0.1:9100`; включва `/metrics` и `/healthz` |
+| `LOG_IDENTITIES` | `false` | Записва потребител и IP адреси в лога |
 | `RUST_LOG` | `info` | Ниво на логовете, напр. `stun_turn_relay=debug` |
 
 В `compose.yaml` допълнително има `TURN_PORT` (порт на слушане и на публикуване).
@@ -56,10 +57,23 @@
 | `relay_relayed_bytes_total` | counter | Релеирани байтове (двете посоки) |
 | `relay_dropped_packets_total` | counter | Пуснати пакети: без permission, пълна опашка, грешка при изпращане, твърде голям |
 | `relay_dropped_events_total` | counter | Пуснати telemetry събития |
-| `relay_auth_failures_total` | counter | Заявки с 401 или 438 |
+| `relay_auth_challenges_total` | counter | Нормални 401/438 от handshake-а (първа заявка без nonce, изтекъл nonce) |
+| `relay_auth_failures_total` | counter | Отказани credentials: грешен подпис, изтекли, чужд allocation |
+| `relay_no_allocation_drops_total` | counter | Пакети с данни от клиент без allocation |
+| `relay_receive_buffer_bytes` | gauge | Буферът за приемане, който ядрото реално е дало |
+| `relay_kernel_receive_drops_total` | counter | Пакети, изгубени в ядрото заради пълен буфер (Linux; при host мрежа е за целия хост) |
 | `relay_policy_blocked_total` | counter | Peer адреси, отказани от политиката (403) |
 
-Логове: `info` записва откриване и затваряне на allocation-и (`allocation opened` / `allocation closed` с байтове), `warn` е за политика и грешки при I/O, `debug` показва отхвърлени заявки и причините им.
+Логове: `info` записва откриване и затваряне на allocation-и с номер, порт и байтове, без потребител и IP. С `LOG_IDENTITIES=true` се добавят и те, а отказаните от политиката адреси излизат като `warn`. Внимание: `RUST_LOG=debug` също показва IP адреси на клиенти, затова е само за кратка диагностика.
+
+`/healthz` прави истинска STUN заявка към собствения порт и връща 503, ако няма отговор. Ако приемащ task или registry-то спре неочаквано, процесът излиза с код 1, за да го рестартира Docker.
+
+Ако при старт излезе `the OS limits UDP buffers`, вдигнете лимита на **хоста** (не може да се зададе от контейнера):
+
+```bash
+printf 'net.core.rmem_max=4194304\nnet.core.wmem_max=4194304\n' | sudo tee /etc/sysctl.d/90-relay.conf
+sudo sysctl --system
+```
 
 Предложени сигнали за наблюдение:
 
@@ -68,6 +82,7 @@
 | `relay_active_allocations` близо до размера на порт-диапазона | Наближава се лимитът; очаквайте 508 |
 | Нарастващ `relay_auth_failures_total` | Грешен secret или алгоритъм, разминат часовник, или опити за достъп |
 | Нарастващ `relay_dropped_packets_total` | Пълни опашки, пакети без permission или твърде големи |
+| Нарастващ `relay_kernel_receive_drops_total` | Буферите са малки или сървърът не смогва; виж `relay_receive_buffer_bytes` |
 | `relay_policy_blocked_total` | Клиенти се опитват да достигнат забранени адреси |
 
 ## 5.5 Внедряване
@@ -80,7 +95,7 @@
 4. Проверете с `mint-credentials` и външен TURN клиент (виж [6.7](06-coturn-migration.md#67-план-за-проверка-преди-замяна)).
 5. По избор: `METRICS_ADDR=0.0.0.0:9100` в контейнера и `127.0.0.1:9100:9100` в `ports`.
 
-Контейнерът е без shell, работи като непривилегирован потребител, файловата система е само за четене, всички capabilities са свалени.
+Контейнерът работи като непривилегирован потребител, файловата система е само за четене, всички capabilities са свалени.
 
 ## 5.6 Капацитет
 
@@ -116,12 +131,12 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | `relay_dropped_packets_total` расте | Пакети без permission, пълна опашка, над 2048 B | `debug` логове; увеличете `CHANNEL_CAP`, ако опашките са пълни |
 | Разговорът прекъсва след около час | Изтекли credentials извън grace | Увеличете TTL или `CREDENTIAL_GRACE_SECS`; приложението да подновява credentials |
 | Процесът излиза с код 2 | Невалидна конфигурация | Прочетете съобщението в лога |
-| Процесът излиза с код 1 | Портът е зает | Освободете порта или сменете `LISTEN_ADDR` / `METRICS_ADDR` |
+| Процесът излиза с код 1 | Портът е зает или критичен task е спрял (виж лога) | Освободете порта или сменете `LISTEN_ADDR` / `METRICS_ADDR` |
 | `/metrics` е недостъпен | Слуша на `127.0.0.1` вътре в контейнера | Задайте `METRICS_ADDR=0.0.0.0:9100` и публикувайте порта само към loopback |
 
 ## 5.8 Тестове
 
-Общо **70 теста**: 57 модулни и 13 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
+Общо **76 теста**: 62 модулни и 14 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
 
 | End-to-end тест | Какво доказва |
 |-----------------|---------------|

@@ -1,9 +1,10 @@
 use super::client::{Client, lifetime, text};
 use super::server::{nonce, start};
-use super::session::{Session, SessionOptions};
+use super::session::{Session, SessionOptions, unsigned};
 use crate::auth::HmacAlgo;
 use crate::clock::unix_now;
-use crate::protocol::turn::attr;
+use crate::protocol::stun::Class;
+use crate::protocol::turn::{attr, method};
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -101,4 +102,32 @@ async fn expired_credentials_session_grace_and_ownership() {
     lenient.expect_error(mallory.refresh(4, 300), 401).await;
     // Without a grace period the same Refresh is rejected.
     strict.expect_error(alice.refresh(2, 300), 401).await;
+}
+
+#[tokio::test]
+async fn normal_handshake_is_not_an_auth_failure() {
+    let server = start((53500, 53550), &[]).await;
+    let client = Client::new(&server).await;
+    let first = unsigned(Class::Request, method::ALLOCATE, 1, vec![]);
+    client.expect_error(first, 401).await;
+    let stale = Session::with(
+        "alice",
+        SessionOptions {
+            nonce: nonce(unix_now() - 10_000),
+            ..Default::default()
+        },
+    );
+    client.expect_error(stale.allocate(2), 438).await;
+    assert_eq!(server.metrics.auth_challenges.get(), 2);
+    assert_eq!(server.metrics.auth_failures.get(), 0);
+
+    let forged = Session::with(
+        "alice",
+        SessionOptions {
+            secret: "other-secret-0123456789abcdef",
+            ..Default::default()
+        },
+    );
+    client.expect_error(forged.allocate(3), 401).await;
+    assert_eq!(server.metrics.auth_failures.get(), 1);
 }

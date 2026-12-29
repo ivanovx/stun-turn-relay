@@ -524,7 +524,7 @@ Control commands с отговор използват oneshot channel. Media com
 | Metrics connections | 64 | TCP HTTP handler semaphore |
 | Metrics read timeout | 2 s | Само за HTTP request read |
 
-В `Metrics` има counters за received/sent packets и bytes, relay bytes, drops, queue-full, control-pool, permission, oversize, auth и policy events. Текущите counters не измерват queue occupancy, packet queue delay или latency percentiles. Някои пътища без allocation route връщат веднага, а control `send_to` грешките не се записват в packet counters. `/healthz` връща `200 OK`, но не проверява състоянието на UDP worker task-овете.
+В `Metrics` има counters за received/sent packets и bytes, relay bytes, drops, queue-full, control-pool, permission, oversize, auth и policy events. Текущите counters не измерват queue occupancy, packet queue delay или latency percentiles. `/healthz` прави STUN заявка към собствения UDP порт и връща 503 без отговор.
 
 Metrics HTTP endpoint няма authentication и трябва да е bind-нат към loopback или доверена вътрешна мрежа.
 

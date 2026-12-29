@@ -17,7 +17,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 
 const COMMAND_QUEUE: usize = 256;
 
@@ -80,14 +79,14 @@ impl RegistryHandle {
     }
 }
 
-pub fn spawn(
+/// Returns the handle and the registry task, which the caller has to run.
+pub fn create(
     cfg: &Config,
     main_socket: Arc<UdpSocket>,
     telemetry: Telemetry,
-) -> (RegistryHandle, JoinHandle<()>) {
+) -> (RegistryHandle, impl Future<Output = ()> + Send + 'static) {
     let routes = Routes::default();
     let (tx, commands) = mpsc::channel(COMMAND_QUEUE);
     let actor = RegistryActor::new(cfg, main_socket, telemetry, routes.clone());
-    let task = tokio::spawn(actor.run(commands));
-    (RegistryHandle { tx, routes }, task)
+    (RegistryHandle { tx, routes }, actor.run(commands))
 }

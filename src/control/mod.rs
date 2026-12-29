@@ -12,7 +12,7 @@ use crate::allocation::AllocationHandle;
 use crate::auth::Authenticated;
 use crate::clock::unix_now;
 use crate::error::TurnError;
-use crate::protocol::stun::{Attribute, Class, StunMessage, decode_xor_address};
+use crate::protocol::stun::{self, Attribute, Class, StunMessage, decode_xor_address};
 use crate::protocol::turn::{self, attr, method};
 use bytes::Bytes;
 use std::net::SocketAddr;
@@ -69,7 +69,15 @@ fn authenticate(
 /// 401 / 438 with a fresh REALM + NONCE.
 fn challenge(ctx: &ControlContext, msg: &StunMessage, src: SocketAddr, error: TurnError) -> Bytes {
     debug!(%src, method = msg.method, %error, "authentication failed");
-    ctx.telemetry.metrics().auth_failures.inc();
+    let metrics = ctx.telemetry.metrics();
+    // Every client starts without a nonce, and nonces expire during long calls.
+    let handshake =
+        error == TurnError::StaleNonce || msg.attribute(stun::attr::MESSAGE_INTEGRITY).is_none();
+    if handshake {
+        metrics.auth_challenges.inc();
+    } else {
+        metrics.auth_failures.inc();
+    }
     let extra = ctx.auth.challenge(unix_now());
     turn::error_response_with(msg.method, msg.transaction_id, error, extra)
 }

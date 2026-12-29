@@ -48,6 +48,8 @@ pub struct Config {
     pub control_pool: usize,
     pub udp_workers: usize,
     pub metrics_addr: Option<SocketAddr>,
+    /// Write user ids and IP addresses to the log.
+    pub log_identities: bool,
 }
 
 impl Config {
@@ -77,6 +79,7 @@ impl Config {
             control_pool: env.or("CONTROL_POOL", 4096)?,
             udp_workers: env.or("UDP_WORKERS", default_udp_workers())?,
             metrics_addr: env.optional("METRICS_ADDR")?,
+            log_identities: env.or("LOG_IDENTITIES", false)?,
         };
         cfg.validate()?;
         Ok(cfg)

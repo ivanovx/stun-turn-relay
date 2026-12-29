@@ -2,7 +2,7 @@ use crate::auth::NonceIssuer;
 use crate::config::Config;
 use crate::control::ControlContext;
 use crate::registry;
-use crate::telemetry::Telemetry;
+use crate::telemetry::{Metrics, Telemetry};
 use crate::transport::Listener;
 use crate::udp::bind_udp;
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ pub const REALM: &str = "relay.test";
 
 pub struct TestServer {
     pub addr: SocketAddr,
+    pub metrics: Arc<Metrics>,
     _shutdown: watch::Sender<bool>, // must stay alive: dropping it stops the listener
 }
 
@@ -35,13 +36,16 @@ pub async fn start(relay_ports: (u16, u16), extra: &[(&str, &str)]) -> TestServe
 
     let socket = Arc::new(bind_udp(cfg.listen_addr).unwrap());
     let addr = socket.local_addr().unwrap();
-    let (telemetry, _) = Telemetry::spawn(64);
-    let (registry, _) = registry::spawn(&cfg, socket.clone(), telemetry.clone());
+    let (telemetry, _) = Telemetry::spawn(64, false);
+    let (registry, registry_task) = registry::create(&cfg, socket.clone(), telemetry.clone());
+    tokio::spawn(registry_task);
+    let metrics = telemetry.metrics().clone();
     let ctx = ControlContext::new(&cfg, registry, telemetry);
     let (shutdown, shutdown_rx) = watch::channel(false);
     tokio::spawn(Listener::new(socket, ctx, cfg.control_pool).run(shutdown_rx));
     TestServer {
         addr,
+        metrics,
         _shutdown: shutdown,
     }
 }

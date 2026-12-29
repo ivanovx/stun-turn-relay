@@ -38,7 +38,13 @@ pub struct Metrics {
     pub control_pool_drops: Counter,
     pub permission_drops: Counter,
     pub oversize_drops: Counter,
+    pub no_allocation_drops: Counter,
+    /// Receive buffer the kernel granted to the main socket.
+    pub receive_buffer_bytes: Counter,
     pub dropped_events: Counter,
+    /// 401 / 438 that are part of the normal handshake.
+    pub auth_challenges: Counter,
+    /// Credentials that were presented and refused.
     pub auth_failures: Counter,
     pub policy_blocked: Counter,
 }

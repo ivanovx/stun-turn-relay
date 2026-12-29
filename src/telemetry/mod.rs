@@ -1,7 +1,9 @@
 //! Telemetry: lock-free counters plus a bounded event channel to the log consumer.
 
 mod event;
+mod health;
 pub mod http;
+mod kernel;
 mod metrics;
 mod prometheus;
 
@@ -22,10 +24,10 @@ pub struct Telemetry {
 impl Telemetry {
     /// Spawns the consumer. It exits (after logging a summary) once every
     /// `Telemetry` clone has been dropped.
-    pub fn spawn(capacity: usize) -> (Self, JoinHandle<()>) {
+    pub fn spawn(capacity: usize, log_identities: bool) -> (Self, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel(capacity);
         let metrics = Arc::new(Metrics::default());
-        let task = tokio::spawn(consume(rx, metrics.clone()));
+        let task = tokio::spawn(consume(rx, metrics.clone(), log_identities));
         (Telemetry { tx, metrics }, task)
     }
 
@@ -41,9 +43,13 @@ impl Telemetry {
     }
 }
 
-async fn consume(mut rx: mpsc::Receiver<TelemetryEvent>, metrics: Arc<Metrics>) {
+async fn consume(
+    mut rx: mpsc::Receiver<TelemetryEvent>,
+    metrics: Arc<Metrics>,
+    log_identities: bool,
+) {
     while let Some(event) = rx.recv().await {
-        event.log();
+        event.log(log_identities);
     }
     info!(
         active = metrics.active_allocations.get(),

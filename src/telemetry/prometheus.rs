@@ -1,5 +1,6 @@
 //! Prometheus text exposition format (version 0.0.4).
 
+use super::kernel;
 use super::metrics::{Counter, Metrics};
 use std::fmt::Write;
 
@@ -7,17 +8,22 @@ impl Metrics {
     pub fn render_prometheus(&self) -> String {
         let mut out = String::new();
         for (name, kind, help, counter) in self.exported() {
-            let value = counter.get();
-            let _ = writeln!(
-                out,
-                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}"
+            write_metric(&mut out, name, kind, help, counter.get());
+        }
+        if let Some(drops) = kernel::receive_drops() {
+            write_metric(
+                &mut out,
+                "relay_kernel_receive_drops_total",
+                "counter",
+                "Datagrams the kernel dropped because a UDP receive buffer was full (network namespace).",
+                drops,
             );
         }
         out
     }
 
     /// `(name, type, help, value)` of every exported metric.
-    fn exported(&self) -> [(&'static str, &'static str, &'static str, &Counter); 16] {
+    fn exported(&self) -> [(&'static str, &'static str, &'static str, &Counter); 19] {
         [
             (
                 "relay_active_allocations",
@@ -98,15 +104,33 @@ impl Metrics {
                 &self.oversize_drops,
             ),
             (
+                "relay_no_allocation_drops_total",
+                "counter",
+                "Data packets dropped because the client has no allocation.",
+                &self.no_allocation_drops,
+            ),
+            (
+                "relay_receive_buffer_bytes",
+                "gauge",
+                "Receive buffer the kernel granted to the main socket.",
+                &self.receive_buffer_bytes,
+            ),
+            (
                 "relay_dropped_events_total",
                 "counter",
                 "Telemetry events dropped because the channel was full.",
                 &self.dropped_events,
             ),
             (
+                "relay_auth_challenges_total",
+                "counter",
+                "Requests answered with a challenge as part of the normal handshake (401/438).",
+                &self.auth_challenges,
+            ),
+            (
                 "relay_auth_failures_total",
                 "counter",
-                "TURN requests rejected with 401/438.",
+                "Requests with invalid or expired credentials (401).",
                 &self.auth_failures,
             ),
             (
@@ -117,6 +141,13 @@ impl Metrics {
             ),
         ]
     }
+}
+
+fn write_metric(out: &mut String, name: &str, kind: &str, help: &str, value: u64) {
+    let _ = writeln!(
+        out,
+        "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}"
+    );
 }
 
 #[cfg(test)]
@@ -144,6 +175,9 @@ mod tests {
             "relay_permission_drops_total",
             "relay_oversize_drops_total",
             "relay_dropped_events_total",
+            "relay_auth_challenges_total",
+            "relay_no_allocation_drops_total",
+            "relay_receive_buffer_bytes",
             "relay_auth_failures_total",
             "relay_policy_blocked_total",
         ] {

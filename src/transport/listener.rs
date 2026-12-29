@@ -72,7 +72,10 @@ impl Listener {
     async fn reply(&self, response: &[u8], src: SocketAddr) {
         match self.socket.send_to(response, src).await {
             Ok(_) => self.metrics().packet_sent(response.len()),
-            Err(e) => warn!(%src, error = %e, "send_to failed"),
+            Err(e) => {
+                warn!(error = %e, "send_to failed");
+                self.metrics().dropped_packets.inc();
+            }
         }
     }
 
@@ -83,10 +86,10 @@ impl Listener {
                 .packet_dropped(&self.metrics().control_pool_drops);
             return;
         };
-        let (ctx, socket) = (self.ctx.clone(), self.socket.clone());
+        let listener = self.clone();
         tokio::spawn(async move {
-            let response = control::handle_request(&ctx, &msg, &raw, src).await;
-            let _ = socket.send_to(&response, src).await;
+            let response = control::handle_request(&listener.ctx, &msg, &raw, src).await;
+            listener.reply(&response, src).await;
             drop(slot);
         });
     }
@@ -95,6 +98,7 @@ impl Listener {
     /// a permission can only exist for a peer that passed the policy.
     fn on_send_indication(&self, msg: &StunMessage, src: SocketAddr) {
         let Some(allocation) = self.ctx.registry.lookup(src) else {
+            self.no_allocation();
             return;
         };
         let (Some(peer), Some(data)) = (
@@ -115,11 +119,17 @@ impl Listener {
     fn on_channel_data(&self, channel: u16, payload: Bytes, src: SocketAddr) {
         self.metrics().channel_data_packets.inc();
         let Some(allocation) = self.ctx.registry.lookup(src) else {
+            self.no_allocation();
             return;
         };
         if allocation.send_on_channel(channel, payload).is_err() {
             self.queue_full();
         }
+    }
+
+    fn no_allocation(&self) {
+        self.metrics()
+            .packet_dropped(&self.metrics().no_allocation_drops);
     }
 
     fn queue_full(&self) {

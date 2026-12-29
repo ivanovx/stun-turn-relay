@@ -1,6 +1,6 @@
 //! UDP socket basics shared by the listener and the relay ports.
 
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::io;
 use std::net::SocketAddr;
 use tokio::net::UdpSocket;
@@ -9,7 +9,7 @@ use tokio::net::UdpSocket;
 pub const MAX_DATAGRAM: usize = 2048;
 
 /// Requested size; the OS may silently cap it (Linux: net.core.rmem_max / wmem_max).
-const BUFFER_BYTES: usize = 4 * 1024 * 1024;
+pub const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 
 /// Binds exclusively: SO_REUSEADDR / SO_REUSEPORT would let Linux hand one UDP port to two
 /// sockets, and the newer one silently takes over the traffic.
@@ -20,6 +20,17 @@ pub fn bind_udp(addr: SocketAddr) -> io::Result<UdpSocket> {
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
     UdpSocket::from_std(socket.into())
+}
+
+/// Receive buffer the OS really granted.
+pub fn receive_buffer(socket: &UdpSocket) -> io::Result<usize> {
+    let reported = SockRef::from(socket).recv_buffer_size()?;
+    // Linux reports twice the usable size, to account for its own bookkeeping.
+    Ok(if cfg!(target_os = "linux") {
+        reported / 2
+    } else {
+        reported
+    })
 }
 
 #[cfg(test)]

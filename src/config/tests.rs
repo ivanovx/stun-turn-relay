@@ -23,6 +23,7 @@ fn defaults_are_valid() {
     assert_eq!(c.auth_algos, vec![HmacAlgo::Sha256]);
     assert_eq!(c.credential_grace_secs, 3600);
     assert!(!c.allow_private_peers);
+    assert!(!c.log_identities);
     assert!(c.allowed_peer_ips.is_empty() && c.denied_peer_ips.is_empty());
     assert_eq!(c.control_pool, 4096);
 }
