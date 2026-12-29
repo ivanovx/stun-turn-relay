@@ -11,6 +11,7 @@ mod error;
 mod loadtest;
 mod policy;
 mod protocol;
+mod rate_limit;
 mod registry;
 mod telemetry;
 mod transport;

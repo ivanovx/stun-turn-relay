@@ -23,7 +23,7 @@ impl Metrics {
     }
 
     /// `(name, type, help, value)` of every exported metric.
-    fn exported(&self) -> [(&'static str, &'static str, &'static str, &Counter); 19] {
+    fn exported(&self) -> [(&'static str, &'static str, &'static str, &Counter); 21] {
         [
             (
                 "relay_active_allocations",
@@ -110,6 +110,18 @@ impl Metrics {
                 &self.no_allocation_drops,
             ),
             (
+                "relay_bandwidth_drops_total",
+                "counter",
+                "Packets dropped because an allocation exceeded MAX_BITRATE_KBPS.",
+                &self.bandwidth_drops,
+            ),
+            (
+                "relay_unauth_rate_drops_total",
+                "counter",
+                "Unauthenticated requests left unanswered because of UNAUTH_RATE_PER_IP.",
+                &self.unauth_rate_drops,
+            ),
+            (
                 "relay_receive_buffer_bytes",
                 "gauge",
                 "Receive buffer the kernel granted to the main socket.",
@@ -177,6 +189,8 @@ mod tests {
             "relay_dropped_events_total",
             "relay_auth_challenges_total",
             "relay_no_allocation_drops_total",
+            "relay_bandwidth_drops_total",
+            "relay_unauth_rate_drops_total",
             "relay_receive_buffer_bytes",
             "relay_auth_failures_total",
             "relay_policy_blocked_total",

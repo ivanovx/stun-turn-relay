@@ -42,6 +42,10 @@ pub struct Config {
     pub allowed_peer_ips: Vec<IpRange>,
     /// Extra denied ranges (like coturn `denied-peer-ip`).
     pub denied_peer_ips: Vec<IpRange>,
+    /// Payload limit per allocation and direction, in kbit/s (0 = no limit).
+    pub max_bitrate_kbps: u32,
+    /// Responses per second to unauthenticated requests from one IP (0 = no limit).
+    pub unauth_rate_per_ip: u32,
     /// Capacity of each allocation's command queue.
     pub channel_cap: usize,
     /// Maximum number of control requests handled at the same time.
@@ -75,6 +79,8 @@ impl Config {
             allow_private_peers: env.or("ALLOW_PRIVATE_PEERS", false)?,
             allowed_peer_ips: env.list("ALLOWED_PEER_IPS")?,
             denied_peer_ips: env.list("DENIED_PEER_IPS")?,
+            max_bitrate_kbps: env.or("MAX_BITRATE_KBPS", 5000)?,
+            unauth_rate_per_ip: env.or("UNAUTH_RATE_PER_IP", 100)?,
             channel_cap: env.or("CHANNEL_CAP", 2048)?,
             control_pool: env.or("CONTROL_POOL", 4096)?,
             udp_workers: env.or("UDP_WORKERS", default_udp_workers())?,

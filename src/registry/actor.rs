@@ -7,6 +7,7 @@ use super::{AllocateRequest, AllocationInfo, Command, Routes};
 use crate::allocation::{self, AllocationClosed, AllocationId, AllocationParams};
 use crate::config::{Config, MAX_LIFETIME_SECS};
 use crate::error::TurnError;
+use crate::rate_limit::Rate;
 use crate::telemetry::{Telemetry, TelemetryEvent};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -18,11 +19,15 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::debug;
 
 const CLOSED_QUEUE: usize = 1024;
+const BYTES_PER_KBIT: u32 = 1000 / 8;
+/// Room for video key frames, which are far above the average bitrate.
+const BANDWIDTH_BURST: Duration = Duration::from_secs(1);
 
 pub(super) struct RegistryActor {
     advertised_ip: IpAddr,
     default_lifetime_secs: u32,
     queue_capacity: usize,
+    bandwidth: Option<Rate>,
     main_socket: Arc<UdpSocket>,
     telemetry: Telemetry,
     routes: Routes,
@@ -47,6 +52,7 @@ impl RegistryActor {
             advertised_ip: cfg.external_ip.unwrap_or(bind_ip),
             default_lifetime_secs: cfg.allocation_lifetime_secs,
             queue_capacity: cfg.channel_cap,
+            bandwidth: Rate::new(cfg.max_bitrate_kbps * BYTES_PER_KBIT, BANDWIDTH_BURST),
             main_socket,
             telemetry,
             routes,
@@ -115,6 +121,7 @@ impl RegistryActor {
             main_socket: self.main_socket.clone(),
             lifetime_secs,
             queue_capacity: self.queue_capacity,
+            bandwidth: self.bandwidth,
             closed: self.closed_tx.clone(),
             metrics: self.telemetry.metrics().clone(),
         });

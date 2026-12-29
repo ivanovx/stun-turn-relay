@@ -16,6 +16,8 @@
 | `MAX_ALLOCATIONS` | `2000` | Глобален лимит (реално най-много размера на порт-диапазона) |
 | `MAX_ALLOCATIONS_PER_USER` | `16` | На `user_id` |
 | `ALLOCATION_LIFETIME_SECS` | `300` | Подразбиращ се lifetime, от 1 до 600 |
+| `MAX_BITRATE_KBPS` | `5000` | Лимит на payload за allocation във всяка посока, с резерв от 1 s за ключови кадри; `0` = без лимит |
+| `UNAUTH_RATE_PER_IP` | `100` | Отговори в секунда към един IP за заявки без валидни credentials, с резерв от 5 s; `0` = без лимит |
 | `CHANNEL_CAP` | `2048` | Опашка на allocation |
 | `CONTROL_POOL` | `4096` | Максимум едновременни TURN control handlers (1 до 16384) |
 | `UDP_WORKERS` | CPU parallelism (1 до 64) | Receive tasks, които споделят един UDP socket |
@@ -60,6 +62,8 @@
 | `relay_auth_challenges_total` | counter | Нормални 401/438 от handshake-а (първа заявка без nonce, изтекъл nonce) |
 | `relay_auth_failures_total` | counter | Отказани credentials: грешен подпис, изтекли, чужд allocation |
 | `relay_no_allocation_drops_total` | counter | Пакети с данни от клиент без allocation |
+| `relay_bandwidth_drops_total` | counter | Пакети над `MAX_BITRATE_KBPS` |
+| `relay_unauth_rate_drops_total` | counter | Заявки без отговор заради `UNAUTH_RATE_PER_IP` |
 | `relay_receive_buffer_bytes` | gauge | Буферът за приемане, който ядрото реално е дало |
 | `relay_kernel_receive_drops_total` | counter | Пакети, изгубени в ядрото заради пълен буфер (Linux; при host мрежа е за целия хост) |
 | `relay_policy_blocked_total` | counter | Peer адреси, отказани от политиката (403) |
@@ -83,6 +87,8 @@ sudo sysctl --system
 | Нарастващ `relay_auth_failures_total` | Грешен secret или алгоритъм, разминат часовник, или опити за достъп |
 | Нарастващ `relay_dropped_packets_total` | Пълни опашки, пакети без permission или твърде големи |
 | Нарастващ `relay_kernel_receive_drops_total` | Буферите са малки или сървърът не смогва; виж `relay_receive_buffer_bytes` |
+| Нарастващ `relay_bandwidth_drops_total` | Лимитът е нисък за реалните разговори или някой злоупотребява |
+| Нарастващ `relay_unauth_rate_drops_total` | Flood, или клиентите изглеждат като един IP (виж 5.7) |
 | `relay_policy_blocked_total` | Клиенти се опитват да достигнат забранени адреси |
 
 ## 5.5 Внедряване
@@ -115,6 +121,8 @@ LOADTEST_PEER_IP=<адрес, достижим от релея> \
 stun-turn-relay loadtest <host>:3478 40 60 50 160
 ```
 
+При повече от 500 клиента от една машина или над 5 Mbit/s на клиент временно увеличете `UNAUTH_RATE_PER_IP` и `MAX_BITRATE_KBPS`.
+
 Сървърът трябва да допуска peer адреса (`ALLOW_PRIVATE_PEERS=true` или `ALLOWED_PEER_IPS` за тестови мрежи).
 
 ## 5.7 Отстраняване на проблеми
@@ -125,6 +133,7 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | 438 в цикъл | Nonce се отхвърля: разминат часовник | Проверете NTP на сървъра и клиента |
 | 437 при Refresh | Allocation-ът е изтекъл или адресът на клиента се е сменил (NAT rebind) | Клиентът трябва да направи нов Allocate |
 | 486 | Квота на потребителя (`MAX_ALLOCATIONS_PER_USER`) | Старите allocation-и не са затворени; увеличете лимита или намалете lifetime |
+| Много клиенти не получават отговор, расте `relay_unauth_rate_drops_total` | Релеят вижда всички през един адрес (голям NAT, прокси, Docker Desktop) | Увеличете или изключете `UNAUTH_RATE_PER_IP`; на Linux ползвайте host мрежа |
 | 508 | Глобален лимит или изчерпан порт-диапазон | Разширете `RELAY_MIN_PORT..RELAY_MAX_PORT` и публикуваните портове |
 | 403 | Peer адресът е забранен | Проверете `relay_policy_blocked_total` и лога; добавете `ALLOWED_PEER_IPS` само за доверени адреси |
 | Allocate е успешен, но няма медия | Грешен `EXTERNAL_IP`; затворен релеен диапазон; peer зад NAT, който не пуска; няма permission | Проверете relayed адреса от отговора, firewall, `CreatePermission` |
@@ -136,7 +145,7 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 
 ## 5.8 Тестове
 
-Общо **76 теста**: 62 модулни и 14 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
+Общо **84 теста**: 68 модулни и 16 end-to-end. Пускат се с `cargo test`. Модулните тестове са до кода, който проверяват (`tests.rs` или края на файла), а end-to-end тестовете са в [src/e2e/](../src/e2e/).
 
 | End-to-end тест | Какво доказва |
 |-----------------|---------------|
@@ -152,6 +161,8 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | `hmac_algorithm_compatibility` | `sha1` приема SHA-1 и отказва SHA-256; режимът `sha1,sha256` приема и двата |
 | `expired_credentials_session_grace_and_ownership` | Grace за съществуващ allocation, 401 за нов, чужд собственик, режим без grace (тестът чака около 3 s) |
 | `configurable_peer_ranges` | `ALLOWED_PEER_IPS` бие вградените забрани; `DENIED_PEER_IPS` (диапазон и единичен адрес) |
+| `unauthenticated_requests_are_rate_limited_but_users_are_not` | Над `UNAUTH_RATE_PER_IP` няма отговор; потребител с валидни credentials от същия IP продължава да работи |
+| `bandwidth_is_limited_in_both_directions` | Трафикът над `MAX_BITRATE_KBPS` се изхвърля поотделно за всяка посока |
 | `loadtest_smoke` | 3 симулирани клиента, 150 изпратени пакета, ехо през релея |
 
 Какво тестовете **не** покриват: съвместимост с реалния backend и WebRTC клиенти, реални NAT-ове, поведение под продължително натоварване, TCP. План: [6.7](06-coturn-migration.md#67-план-за-проверка-преди-замяна).
@@ -166,9 +177,7 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | Пакетно приемане и изпращане (`recvmmsg`, `sendmmsg`, UDP GSO) | По-малко системни извиквания | Платформено зависимо; средна сложност |
 | Без копиране при приемане (вместо `copy_from_slice`) | По-малко алокации на пакет | Нужна е промяна на цикъла и жизнения цикъл на буферите |
 | Директно кодиране на Data indication (без `StunMessage`) | По-малко копия на peer към клиент | Малка промяна, но повече ръчен код |
-| Ограничаване на скоростта на неавтентикирани заявки | Защита от amplification | Нужна политика за лимитите |
 | IPv6 релеене и двойно семейство | Покритие на IPv6 мрежи | Средна сложност |
-| Bandwidth квота на allocation | Защита на честотната лента | Нужно е броене на байтове на интервал |
 | TURN-over-TCP/TLS | Покритие на ограничени мрежи | Голяма задача; виж [6.4](06-coturn-migration.md#64-точка-2-turn-over-tcp) |
 
 ## 5.10 Контролен списък преди продукция

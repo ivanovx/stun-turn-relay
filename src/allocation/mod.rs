@@ -2,6 +2,7 @@
 //! state, so no mutexes are needed. Everybody else talks to it through `AllocationHandle`.
 
 mod actor;
+mod bandwidth;
 mod channels;
 mod handle;
 mod permissions;

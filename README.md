@@ -129,6 +129,7 @@ src/
 ├── registry/      # Admission: quotas, relay ports, routing table, cleanup
 ├── allocation/    # One task per allocation: permissions, channels, relaying
 ├── auth/          # Time-limited credentials and nonces
+├── rate_limit/    # Token buckets: per allocation and per source IP
 ├── policy/        # Which peer IPs may be relayed to
 ├── protocol/      # STUN and TURN wire formats
 ├── telemetry/     # Counters, log events, /metrics endpoint
@@ -364,6 +365,8 @@ pub enum TelemetryEvent {
 | `MAX_ALLOCATIONS_PER_USER` | Max concurrent allocations per user | `16` |
 | `ALLOCATION_LIFETIME_SECS` | Default allocation lifetime in seconds | `300` |
 | `AUTH_SECRET` | Shared secret for HMAC credential verification | `<strong-random-secret>` |
+| `MAX_BITRATE_KBPS` | Payload limit per allocation and direction, kbit/s (0 = none) | `5000` |
+| `UNAUTH_RATE_PER_IP` | Responses per second to unauthenticated requests from one IP (0 = none) | `100` |
 | `CHANNEL_CAP` | Bounded `mpsc` capacity for allocation command queues | `2048` |
 | `CONTROL_POOL` | Maximum concurrent TURN control requests | `4096` |
 | `UDP_WORKERS` | Concurrent receive workers sharing the UDP socket; defaults to detected CPU count (1–64) | detected CPU count |

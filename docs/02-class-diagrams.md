@@ -102,12 +102,14 @@ classDiagram
         -Authenticator auth
         -u32 default_lifetime_secs
         -PeerPolicy peer_policy
+        -SourceLimiter unauthenticated
         +new(cfg, registry, telemetry) ControlContext
+        +may_answer_unauthenticated(src) bool
         -check_peer(client_addr, ip) Result
     }
     class ControlModule {
         <<module>>
-        +handle_request(ctx, msg, raw, src) Bytes
+        +handle_request(ctx, msg, raw, src) Option~Bytes~
     }
     class RegistryHandle {
         -Sender tx

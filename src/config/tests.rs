@@ -144,3 +144,13 @@ fn debug_redacts_secret() {
     let c = cfg(&[]).unwrap();
     assert!(!format!("{c:?}").contains(SECRET));
 }
+
+#[test]
+fn bitrate_limit_is_bounded_and_can_be_disabled() {
+    let bitrate = |value| cfg(&[("MAX_BITRATE_KBPS", value)]);
+    assert_eq!(cfg(&[]).unwrap().max_bitrate_kbps, 5000);
+    assert_eq!(bitrate("0").unwrap().max_bitrate_kbps, 0);
+    assert!(bitrate("32").is_ok());
+    assert!(bitrate("31").is_err());
+    assert!(bitrate("10000001").is_err());
+}

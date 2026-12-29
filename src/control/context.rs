@@ -2,9 +2,14 @@ use crate::auth::Authenticator;
 use crate::config::Config;
 use crate::error::TurnError;
 use crate::policy::PeerPolicy;
+use crate::rate_limit::{Rate, SourceLimiter};
 use crate::registry::RegistryHandle;
 use crate::telemetry::{Telemetry, TelemetryEvent};
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+/// Many clients may share one address (carrier NAT) and start at the same moment.
+const UNAUTH_BURST: Duration = Duration::from_secs(5);
 
 /// Everything the request handlers share.
 pub struct ControlContext {
@@ -13,6 +18,7 @@ pub struct ControlContext {
     pub(super) auth: Authenticator,
     pub(super) default_lifetime_secs: u32,
     peer_policy: PeerPolicy,
+    unauthenticated: SourceLimiter,
 }
 
 impl ControlContext {
@@ -32,7 +38,19 @@ impl ControlContext {
                 allowed: cfg.allowed_peer_ips.clone(),
                 denied: cfg.denied_peer_ips.clone(),
             },
+            unauthenticated: SourceLimiter::new(Rate::new(cfg.unauth_rate_per_ip, UNAUTH_BURST)),
         }
+    }
+
+    /// Whether an unauthenticated request may be answered. Its source address can be forged,
+    /// so unlimited answers would let attackers flood a third party through the relay.
+    pub fn may_answer_unauthenticated(&self, src: SocketAddr) -> bool {
+        let allowed = self.unauthenticated.allows(src.ip());
+        if !allowed {
+            let metrics = self.telemetry.metrics();
+            metrics.packet_dropped(&metrics.unauth_rate_drops);
+        }
+        allowed
     }
 
     /// SSRF protection: refuses peers the policy does not allow and reports the attempt.

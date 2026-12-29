@@ -86,6 +86,7 @@ flowchart TB
 | `registry` | Лимити, порт-пул, жизнен цикъл на allocation-и | Притежава се от един actor |
 | `allocation` | Permissions, channels, lifetime, релеене | Притежава се от един actor на allocation |
 | `auth` | Credentials и nonce | Чисти функции + secret |
+| `rate_limit` | Token bucket за трафик и за заявки по IP | Постоянна памет, един кратък mutex на bucket |
 | `policy` | Кои peer IP-та са позволени | Чисти функции |
 | `telemetry` | Броячи и логове | Атомни стойности + bounded канал |
 
@@ -103,8 +104,10 @@ flowchart LR
     control --> registry
     control --> auth
     control --> policy
+    control --> rate_limit
     registry --> allocation
     allocation --> protocol
+    allocation --> rate_limit
     allocation --> telemetry
     allocation --> udp
     auth --> protocol
@@ -114,11 +117,11 @@ flowchart LR
     protocol --> error
 ```
 
-За четимост са пропуснати някои преки връзки към `protocol`, `telemetry`, `config`, `udp` и `error`. Между модулите няма цикли: `protocol`, `policy`, `telemetry` и `udp` не знаят нищо за останалите (освен `error`).
+За четимост са пропуснати някои преки връзки към `protocol`, `telemetry`, `config`, `udp` и `error`. Между модулите няма цикли: `protocol`, `policy`, `rate_limit`, `telemetry` и `udp` не знаят нищо за останалите (освен `error`).
 
 ## 1.5 Модел на конкурентност
 
-Идея: **без mutex-и по горещите пътища**. Състоянието има един собственик, а общуването е през bounded канали.
+Идея: **без mutex-и по пътя на медията** (само отговорите без автентикация минават през кратък mutex в `rate_limit`). Състоянието има един собственик, а общуването е през bounded канали.
 
 ```mermaid
 flowchart TB

@@ -21,20 +21,20 @@ use tracing::debug;
 /// Attributes of the success response, or the error to report.
 type HandlerResult = Result<Vec<Attribute>, TurnError>;
 
-/// Handles one request end to end and returns the response datagram.
+/// Handles one request end to end and returns the response datagram, if there is one to send.
 pub async fn handle_request(
     ctx: &ControlContext,
     msg: &StunMessage,
     raw: &[u8],
     src: SocketAddr,
-) -> Bytes {
+) -> Option<Bytes> {
     let allocation = ctx.registry.lookup(src);
     let auth = match authenticate(ctx, msg, raw, allocation.as_ref()) {
         Ok(auth) => auth,
         Err(error) => return challenge(ctx, msg, src, error),
     };
 
-    match dispatch(ctx, msg, src, &auth, allocation).await {
+    let response = match dispatch(ctx, msg, src, &auth, allocation).await {
         Ok(attributes) => StunMessage {
             class: Class::SuccessResponse,
             method: msg.method,
@@ -46,7 +46,8 @@ pub async fn handle_request(
             debug!(%src, method = msg.method, %error, "TURN request rejected");
             turn::error_response(msg.method, msg.transaction_id, error)
         }
-    }
+    };
+    Some(response)
 }
 
 /// Allocate always needs unexpired credentials. Requests on an existing allocation are
@@ -66,8 +67,13 @@ fn authenticate(
     }
 }
 
-/// 401 / 438 with a fresh REALM + NONCE.
-fn challenge(ctx: &ControlContext, msg: &StunMessage, src: SocketAddr, error: TurnError) -> Bytes {
+/// 401 / 438 with a fresh REALM + NONCE, unless the source asks too often.
+fn challenge(
+    ctx: &ControlContext,
+    msg: &StunMessage,
+    src: SocketAddr,
+    error: TurnError,
+) -> Option<Bytes> {
     debug!(%src, method = msg.method, %error, "authentication failed");
     let metrics = ctx.telemetry.metrics();
     // Every client starts without a nonce, and nonces expire during long calls.
@@ -78,8 +84,16 @@ fn challenge(ctx: &ControlContext, msg: &StunMessage, src: SocketAddr, error: Tu
     } else {
         metrics.auth_failures.inc();
     }
+    if !ctx.may_answer_unauthenticated(src) {
+        return None;
+    }
     let extra = ctx.auth.challenge(unix_now());
-    turn::error_response_with(msg.method, msg.transaction_id, error, extra)
+    Some(turn::error_response_with(
+        msg.method,
+        msg.transaction_id,
+        error,
+        extra,
+    ))
 }
 
 async fn dispatch(

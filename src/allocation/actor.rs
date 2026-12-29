@@ -1,5 +1,6 @@
 //! The task behind one allocation.
 
+use super::bandwidth::Bandwidth;
 use super::channels::Channels;
 use super::handle::Command;
 use super::permissions::Permissions;
@@ -8,6 +9,7 @@ use crate::config::MAX_LIFETIME_SECS;
 use crate::error::TurnError;
 use crate::protocol::stun::TransactionId;
 use crate::protocol::turn::{data_indication, encode_channel_data};
+use crate::rate_limit::Rate;
 use crate::telemetry::Metrics;
 use crate::udp::MAX_DATAGRAM;
 use bytes::Bytes;
@@ -29,6 +31,8 @@ pub struct AllocationParams {
     pub main_socket: Arc<UdpSocket>,
     pub lifetime_secs: u32,
     pub queue_capacity: usize,
+    /// Bytes per second in each direction.
+    pub bandwidth: Option<Rate>,
     pub closed: mpsc::Sender<AllocationClosed>,
     pub metrics: Arc<Metrics>,
 }
@@ -58,6 +62,8 @@ pub fn spawn(params: AllocationParams) -> AllocationHandle {
         expires_at: expiry(params.lifetime_secs),
         permissions: Permissions::default(),
         channels: Channels::default(),
+        to_peers: Bandwidth::new(params.bandwidth),
+        to_client: Bandwidth::new(params.bandwidth),
         bytes_relayed: 0,
         indications_sent: 0,
     };
@@ -85,6 +91,8 @@ struct Actor {
     expires_at: Instant,
     permissions: Permissions,
     channels: Channels,
+    to_peers: Bandwidth,
+    to_client: Bandwidth,
     bytes_relayed: u64,
     indications_sent: u32,
 }
@@ -164,6 +172,10 @@ impl Actor {
             self.metrics.packet_dropped(&self.metrics.permission_drops);
             return;
         }
+        if !self.to_peers.allows(payload.len()) {
+            self.metrics.packet_dropped(&self.metrics.bandwidth_drops);
+            return;
+        }
         let sent = self.relayed.send_to(payload, peer).await;
         self.account(sent.map(|_| payload.len()));
     }
@@ -172,6 +184,10 @@ impl Actor {
     async fn relay_to_client(&mut self, peer: SocketAddr, data: &[u8]) {
         if !self.permissions.allows(peer.ip()) {
             self.metrics.packet_dropped(&self.metrics.permission_drops);
+            return;
+        }
+        if !self.to_client.allows(data.len()) {
+            self.metrics.packet_dropped(&self.metrics.bandwidth_drops);
             return;
         }
         let frame = match self.channels.channel(peer) {

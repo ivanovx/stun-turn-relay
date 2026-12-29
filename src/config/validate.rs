@@ -6,6 +6,9 @@ use crate::error::ConfigError;
 const MIN_SECRET_LEN: usize = 16;
 const MAX_CREDENTIAL_GRACE_SECS: u64 = 86_400;
 const MAX_REALM_LEN: usize = 255;
+/// Below this the burst allowance could not hold a single full-size packet.
+const MIN_BITRATE_KBPS: u32 = 32;
+const MAX_BITRATE_KBPS: u32 = 10_000_000;
 const MAX_CONTROL_POOL: usize = 16_384;
 pub(super) const MAX_UDP_WORKERS: usize = 64;
 
@@ -77,6 +80,18 @@ impl Config {
             "ALLOCATION_LIFETIME_SECS",
             self.allocation_lifetime_secs,
             "must be in 1..=600",
+        )?;
+        ensure(
+            self.max_bitrate_kbps <= MAX_BITRATE_KBPS,
+            "MAX_BITRATE_KBPS",
+            self.max_bitrate_kbps,
+            "must be at most 10000000 (0 = no limit)",
+        )?;
+        ensure(
+            self.max_bitrate_kbps == 0 || self.max_bitrate_kbps >= MIN_BITRATE_KBPS,
+            "MAX_BITRATE_KBPS",
+            self.max_bitrate_kbps,
+            "must be at least 32 (0 = no limit)",
         )?;
         ensure(
             self.channel_cap > 0,

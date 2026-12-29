@@ -472,7 +472,7 @@ Attribute values са `Bytes` slices от входния `Bytes`. При вхо�
 | `Listener::run`, `on_datagram` | `transport/listener.rs` | Receive loop, oversize guard, counters и dispatch |
 | `Listener::on_send_indication`, `on_channel_data` | `transport/listener.rs` | Бързият път от клиент към peer |
 | `ControlContext::check_peer` | `control/context.rs` | Прилага peer policy и записва policy metrics/events |
-| `handle_request` | `control/mod.rs` | Автентикира, избира handler и връща отговора |
+| `handle_request` | `control/mod.rs` | Автентикира, избира handler и връща отговора; без отговор над `UNAUTH_RATE_PER_IP` |
 | `handle` | `control/allocate.rs`, `refresh.rs`, `create_permission.rs`, `channel_bind.rs` | По един handler за всеки TURN метод |
 | `RegistryHandle::lookup`, `allocate` | `registry/mod.rs` | Route lookup и заявка за allocation |
 | `RegistryActor::allocate`, `open`, `on_closed` | `registry/actor.rs` | Admission, регистриране и освобождаване |
@@ -575,6 +575,7 @@ Metrics HTTP endpoint няма authentication и трябва да е bind-на�
 | Configuration и errors | [src/config/](../src/config/), [src/error.rs](../src/error.rs) |
 | STUN/TURN protocol | [src/protocol/stun/](../src/protocol/stun/), [src/protocol/turn/](../src/protocol/turn/) |
 | Authentication и peer policy | [src/auth/](../src/auth/), [src/policy/](../src/policy/) |
+| Ограничаване на скоростта | [src/rate_limit/](../src/rate_limit/) |
 | UDP transport и control | [src/udp.rs](../src/udp.rs), [src/transport/](../src/transport/), [src/control/](../src/control/) |
 | Registry и allocation | [src/registry/](../src/registry/), [src/allocation/](../src/allocation/) |
 | Telemetry и loadtest | [src/telemetry/](../src/telemetry/), [src/loadtest/](../src/loadtest/) |

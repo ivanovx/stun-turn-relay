@@ -59,7 +59,11 @@ impl Listener {
         self.metrics().packet_received(data.len());
 
         match classify(Bytes::copy_from_slice(data), src) {
-            Datagram::Reply(response) => self.reply(&response, src).await,
+            Datagram::Reply(response) => {
+                if self.ctx.may_answer_unauthenticated(src) {
+                    self.reply(&response, src).await;
+                }
+            }
             Datagram::Request(msg, raw) => self.spawn_request(msg, raw, src),
             Datagram::SendIndication(msg) => self.on_send_indication(&msg, src),
             Datagram::ChannelData { channel, payload } => {
@@ -89,7 +93,9 @@ impl Listener {
         let listener = self.clone();
         tokio::spawn(async move {
             let response = control::handle_request(&listener.ctx, &msg, &raw, src).await;
-            listener.reply(&response, src).await;
+            if let Some(response) = response {
+                listener.reply(&response, src).await;
+            }
             drop(slot);
         });
     }

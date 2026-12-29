@@ -18,6 +18,10 @@ services:
       MAX_ALLOCATIONS: ${MAX_ALLOCATIONS:-2000}
       MAX_ALLOCATIONS_PER_USER: ${MAX_ALLOCATIONS_PER_USER:-16}
       ALLOCATION_LIFETIME_SECS: ${ALLOCATION_LIFETIME_SECS:-300}
+      # Payload limit per allocation and direction (0 = no limit).
+      MAX_BITRATE_KBPS: ${MAX_BITRATE_KBPS:-5000}
+      # Responses per second to unauthenticated requests from one IP (0 = no limit).
+      UNAUTH_RATE_PER_IP: ${UNAUTH_RATE_PER_IP:-100}
       CHANNEL_CAP: ${CHANNEL_CAP:-2048}
       CONTROL_POOL: ${CONTROL_POOL:-4096}
       # Concurrent UDP receive workers; unset/0 uses the container's detected CPU count.

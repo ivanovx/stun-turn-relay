@@ -39,6 +39,8 @@ pub struct Metrics {
     pub permission_drops: Counter,
     pub oversize_drops: Counter,
     pub no_allocation_drops: Counter,
+    pub bandwidth_drops: Counter,
+    pub unauth_rate_drops: Counter,
     /// Receive buffer the kernel granted to the main socket.
     pub receive_buffer_bytes: Counter,
     pub dropped_events: Counter,
