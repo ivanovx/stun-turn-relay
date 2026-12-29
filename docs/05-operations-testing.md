@@ -165,6 +165,16 @@ stun-turn-relay loadtest <host>:3478 40 60 50 160
 | `bandwidth_is_limited_in_both_directions` | Трафикът над `MAX_BITRATE_KBPS` се изхвърля поотделно за всяка посока |
 | `loadtest_smoke` | 3 симулирани клиента, 150 изпратени пакета, ехо през релея |
 
+При всеки push към `main`, при pull request и веднъж седмично [CI](../.github/workflows/ci.yml) пуска:
+
+| Задача | Какво проверява |
+|--------|-----------------|
+| `test` | `cargo fmt --check`, `clippy` без предупреждения, `cargo test --locked` |
+| `audit` | `cargo audit`: известни уязвимости и оттеглени (yanked) версии в `Cargo.lock` |
+| `image` | Docker образът се компилира и контейнерът от `compose.yaml` става `healthy` |
+
+Версиите са фиксирани: `Cargo.lock` чрез `--locked`, базовите образи чрез digest в `Dockerfile`, GitHub actions чрез commit. Не се обновяват сами, затова периодично пускайте `cargo update` и сменяйте digest-ите; при нова версия на Rust променете заедно `Dockerfile` и `RUSTUP_TOOLCHAIN` в CI.
+
 Какво тестовете **не** покриват: съвместимост с реалния backend и WebRTC клиенти, реални NAT-ове, поведение под продължително натоварване, TCP. План: [6.7](06-coturn-migration.md#67-план-за-проверка-преди-замяна).
 
 ## 5.9 Възможни оптимизации (след измерване)
